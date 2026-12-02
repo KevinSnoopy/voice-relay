@@ -1,14 +1,16 @@
 import Foundation
 
 /// Pairing code and long-term device keys.
-/// First connection derives a key from the 6-digit code, the key is stored in Keychain.
+/// First connection derives a key from the 6-digit code; the key is stored in the
+/// macOS Keychain and the pairing code rotates so a photographed QR cannot be reused.
 public final class PairingStore {
     public private(set) var code: String
     public let mid: String
     private let persist: Bool
     private var keys: [String: Data]
+    /// Called (on the caller's thread) after a successful first pairing rotated the code.
+    public var onCodeRotated: ((String) -> Void)?
 
-    private static let keysAccount = "paired-device-keys"
     private static let midKey = "VoiceRelayMacMID"
     private static let codeKey = "VoiceRelayPairingCode"
 
@@ -30,11 +32,9 @@ public final class PairingStore {
             if persist { UserDefaults.standard.set(self.code, forKey: Self.codeKey) }
         }
 
-        if persist, let blob = try? Data(contentsOf: Self.keysFile),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: blob) {
-            self.keys = decoded.compactMapValues { Data(base64Encoded: $0) }
-        } else {
-            self.keys = [:]
+        self.keys = [:]
+        if persist {
+            loadStoredKeys()
         }
     }
 
@@ -74,6 +74,10 @@ public final class PairingStore {
                 if keys[deviceMid] == nil {
                     keys[deviceMid] = key
                     persistKeys()
+                    // One-time pairing: the displayed code/QR stops working after
+                    // the first successful pairing. Known devices keep their keys.
+                    rotateCode()
+                    onCodeRotated?(code)
                 }
                 return true
             }
@@ -89,17 +93,32 @@ public final class PairingStore {
     public var pairedDeviceCount: Int { keys.count }
     public var pairedDeviceIDs: [String] { keys.keys.sorted() }
 
-    private static var keysFile: URL {
+    /// Legacy location from V1.0; migrated into the Keychain and removed.
+    private static var legacyKeysFile: URL {
         ASRModelLocator.supportDirectory.appendingPathComponent("paired-devices.json")
+    }
+
+    private func loadStoredKeys() {
+        if let blob = Keychain.load(account: Keychain.pairedDeviceKeysAccount),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: blob) {
+            keys = decoded.compactMapValues { Data(base64Encoded: $0) }
+            try? FileManager.default.removeItem(at: Self.legacyKeysFile)
+            return
+        }
+        guard let blob = try? Data(contentsOf: Self.legacyKeysFile),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: blob) else { return }
+        keys = decoded.compactMapValues { Data(base64Encoded: $0) }
+        if !keys.isEmpty {
+            persistKeys()
+        }
+        try? FileManager.default.removeItem(at: Self.legacyKeysFile)
     }
 
     private func persistKeys() {
         guard persist else { return }
         let encoded = keys.mapValues { $0.base64EncodedString() }
         guard let data = try? JSONEncoder().encode(encoded) else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: ASRModelLocator.supportDirectory, withIntermediateDirectories: true)
-        try? data.write(to: Self.keysFile, options: [.atomic])
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.keysFile.path)
+        Keychain.save(data, account: Keychain.pairedDeviceKeysAccount)
+        try? FileManager.default.removeItem(at: Self.legacyKeysFile)
     }
 }

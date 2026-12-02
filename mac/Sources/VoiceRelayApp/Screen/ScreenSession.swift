@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -9,6 +10,13 @@ import WebRTC
 import LiveKitWebRTC
 #endif
 import VoiceRelayCore
+
+struct ScreenSharePreferences {
+    var autoStopSeconds: Int = 600
+    var blacklist: [String] = []
+    var pauseOnSecureInput: Bool = true
+    var controlEnabled: Bool = false
+}
 
 /// Per-phone screen sharing session: one WebRTC video track + one SCStream.
 /// All control methods are expected to be called on the main thread; the
@@ -32,6 +40,12 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
     private var fps = 30
     private var pollTimer: Timer?
     private var closed = false
+    private var userPaused = false
+    private var privacyPaused = false
+    private var liveSince: Date?
+    private var controlBudget = ControlEventBudget()
+
+    var preferences: () -> ScreenSharePreferences = { ScreenSharePreferences() }
 
     var send: (([String: Any]) -> Void)?
     var onActiveChange: ((Bool) -> Void)?
@@ -144,6 +158,14 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
             sendError("window_missing", "窗口已关闭或不可共享")
             return
         }
+        if ScreenSharePolicy.isBlacklisted(
+            bundleId: window.owningApplication?.bundleIdentifier,
+            blacklist: preferences().blacklist
+        ) {
+            sendError("blacklisted", "该应用在屏幕共享屏蔽列表中")
+            sendState(currentWindow == nil ? "idle" : "blocked_blacklist")
+            return
+        }
         do {
             try await startCapture(window: window)
         } catch {
@@ -159,7 +181,25 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         }
     }
 
-    func stop() {
+    /// One-click pause from the phone: keeps the capture alive, mutes the track
+/// so the phone keeps the last frame.
+    func setPaused(_ paused: Bool) {
+        userPaused = paused
+        applyPauseState()
+    }
+
+    private func applyPauseState() {
+        let mute = ScreenSharePolicy.shouldMute(userPaused: userPaused, privacyPaused: privacyPaused)
+        track.isEnabled = !mute
+        guard stream != nil else { return }
+        if mute {
+            sendState(userPaused ? "paused" : "paused_secure")
+        } else {
+            sendState("live")
+        }
+    }
+
+    func stop(reason: String? = nil) {
         closed = true
         pollTimer?.invalidate()
         pollTimer = nil
@@ -169,10 +209,14 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         stream = nil
         output = nil
         currentWindow = nil
+        liveSince = nil
+        userPaused = false
+        privacyPaused = false
+        track.isEnabled = true
         peer?.close()
         peer = nil
         onActiveChange?(false)
-        sendState("stopped")
+        sendState("stopped", reason: reason)
     }
 
     /// Called after a phone control command switches app/window/focus.
@@ -191,6 +235,14 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         let focused = await focusTracker.focusedWindow(catalog: catalog)
         let window: SCWindow?
         if let focused {
+            if ScreenSharePolicy.isBlacklisted(
+                bundleId: focused.owningApplication?.bundleIdentifier,
+                blacklist: preferences().blacklist
+            ) {
+                // Keep the last allowed frame instead of sharing a blocked app.
+                sendState("blocked_blacklist")
+                return
+            }
             window = focused
         } else {
             window = await catalog.frontmost(focusedWindowID: nil)
@@ -232,15 +284,33 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         self.output = output
         self.stream = stream
         self.currentWindow = window
+        liveSince = Date()
         onActiveChange?(true)
-        sendState("live")
+        applyPauseState()
         sendWindowState()
     }
 
     private func startFocusPolling() {
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self, self.follow, !self.closed, self.currentWindow != nil else { return }
+            guard let self, !self.closed else { return }
+            let prefs = self.preferences()
+            if prefs.pauseOnSecureInput {
+                let secure = IsSecureEventInputEnabled()
+                if secure != self.privacyPaused {
+                    self.privacyPaused = secure
+                    self.applyPauseState()
+                }
+            }
+            if let liveSince = self.liveSince,
+               ScreenSharePolicy.shouldAutoStop(
+                   liveSeconds: Date().timeIntervalSince(liveSince),
+                   limitSeconds: prefs.autoStopSeconds
+               ) {
+                self.stop(reason: "timeout")
+                return
+            }
+            guard self.follow, self.currentWindow != nil else { return }
             Task { [weak self] in
                 guard let self else { return }
                 guard let window = await self.focusTracker.focusedWindow(catalog: self.catalog),
@@ -250,9 +320,108 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         }
     }
 
+    // MARK: - Touchpad (innovation #5)
+
+    /// Only accepted when the Mac setting is on and a live screen session exists.
+    func handleControl(_ object: [String: Any]) {
+        guard ScreenSharePolicy.isControlAllowed(
+            controlEnabled: preferences().controlEnabled,
+            sessionLive: stream != nil,
+            authed: true
+        ) else {
+            sendError("control_disabled", "Mac 未开启手机鼠标控制")
+            return
+        }
+        let type = object["type"] as? String ?? ""
+        guard ScreenSharePolicy.validControlType(type) else {
+            sendError("bad_control", "未知鼠标事件")
+            return
+        }
+        guard controlBudget.allow(at: Date()) else {
+            sendError("control_rate_limited", "鼠标事件过快，已忽略")
+            return
+        }
+        let dx = ScreenSharePolicy.clampPointerDelta((object["dx"] as? NSNumber)?.doubleValue ?? 0)
+        let dy = ScreenSharePolicy.clampPointerDelta((object["dy"] as? NSNumber)?.doubleValue ?? 0)
+        switch type {
+        case "move": moveMouse(dx: dx, dy: dy)
+        case "click": clickMouse()
+        case "down": mouseButton(down: true)
+        case "up": mouseButton(down: false)
+        case "scroll": scrollMouse(dx: dx, dy: dy)
+        default: break
+        }
+    }
+
+    private func pointerLocation() -> CGPoint {
+        CGEvent(source: nil)?.location ?? CGPoint(x: 0, y: 0)
+    }
+
+    private func displayUnion() -> CGRect {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(max(count, 1)))
+        CGGetActiveDisplayList(count, &ids, &count)
+        var union = CGRect.null
+        for id in ids.prefix(Int(count)) {
+            union = union.union(CGDisplayBounds(id))
+        }
+        return union.isNull ? CGDisplayBounds(CGMainDisplayID()) : union
+    }
+
+    private func moveMouse(dx: Double, dy: Double) {
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+        var point = pointerLocation()
+        point.x += CGFloat(dx)
+        point.y += CGFloat(dy)
+        let bounds = displayUnion()
+        point.x = min(max(point.x, bounds.minX), bounds.maxX - 1)
+        point.y = min(max(point.y, bounds.minY), bounds.maxY - 1)
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ) else { return }
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func mouseButton(down: Bool) {
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+        let type: CGEventType = down ? .leftMouseDown : .leftMouseUp
+        guard let event = CGEvent(
+            mouseEventSource: source,
+            mouseType: type,
+            mouseCursorPosition: pointerLocation(),
+            mouseButton: .left
+        ) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func clickMouse() {
+        mouseButton(down: true)
+        mouseButton(down: false)
+    }
+
+    private func scrollMouse(dx: Double, dy: Double) {
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+        let vertical = Int32((-dy).rounded())
+        let horizontal = Int32(dx.rounded())
+        guard vertical != 0 || horizontal != 0 else { return }
+        CGEvent(
+            scrollWheelEvent2Source: source,
+            units: .pixel,
+            wheelCount: 2,
+            wheel1: vertical,
+            wheel2: horizontal,
+            wheel3: 0
+        )?.post(tap: .cghidEventTap)
+    }
+
     // MARK: - State
 
-    private func sendState(_ state: String) {
+    private func sendState(_ state: String, reason: String? = nil) {
         var payload: [String: Any] = [
             "op": "state",
             "state": state,
@@ -260,7 +429,9 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
             "fps": fps,
             "width": width,
             "height": height,
+            "control": preferences().controlEnabled,
         ]
+        if let reason { payload["reason"] = reason }
         if let window = currentWindow {
             payload["windowId"] = Int(window.windowID)
             payload["title"] = window.title ?? ""
@@ -291,9 +462,10 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
             guard let self else { return }
             self.stream = nil
             self.output = nil
+            self.liveSince = nil
             self.onActiveChange?(false)
             self.sendError("stream_stopped", error.localizedDescription)
-            self.sendState("stopped")
+            self.sendState("stopped", reason: "error")
         }
     }
 

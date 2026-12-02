@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import VoiceRelayCore
 
-private let accent = Color(red: 0.04, green: 0.42, blue: 1.0)
+private let accent = VRDesign.accent
 
 struct PopoverView: View {
     @EnvironmentObject var state: AppState
@@ -27,6 +27,34 @@ struct PopoverView: View {
                 .background(Color.orange.opacity(0.08))
             }
             levelArea
+            HStack(spacing: 6) {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text("AI 文本处理")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(state.aiStatusLabel)
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.aiKeyPresent ? Color.accentColor : .secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
+            HStack(spacing: 6) {
+                Image(systemName: "rectangle.on.rectangle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text("屏幕共享")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(state.screenSharing ? "运行中" : "未开启")
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.screenSharing ? Color.accentColor : .secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
             Divider()
             content
             Divider()
@@ -258,19 +286,183 @@ struct PairingSheet: View {
 
 // MARK: - Settings
 
-struct SettingsView: View {
+struct DashboardView: View {
     @EnvironmentObject var state: AppState
 
+    private var lastRecognitionMs: String {
+        guard let latest = state.recent.first else { return "—" }
+        return "\(latest.totalMs)"
+    }
+
+    private var accessibilityGranted: Bool {
+        (state.permissions["accessibility"] ?? .unknown) == .granted
+    }
+
     var body: some View {
-        TabView {
-            GeneralSettingsView().tabItem { Label("通用", systemImage: "gearshape") }
-            ConnectionSettingsView().tabItem { Label("连接", systemImage: "wifi") }
-            VoiceSettingsView().tabItem { Label("语音", systemImage: "waveform") }
-            KeysSettingsView().tabItem { Label("按键", systemImage: "keyboard") }
-            PermissionsSettingsView().tabItem { Label("权限", systemImage: "lock.shield") }
-            AboutView().tabItem { Label("关于", systemImage: "info.circle") }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("总览")
+                        .font(.system(size: 20, weight: .semibold))
+                    Text("设备和语音服务的运行状态")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 10) {
+                    statCard("识别耗时", value: lastRecognitionMs, unit: "ms", icon: "timer")
+                    statCard("今日输入", value: "\(state.todayDeliveries)", unit: "次", icon: "text.cursor")
+                    statCard("已配对设备", value: "\(state.server.pairing.pairedDeviceCount)", unit: "台", icon: "iphone")
+                }
+
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 9) {
+                        statusRow("运行状态",
+                                  value: state.snapshot.connected ? "正常" : "等待手机连接",
+                                  good: state.snapshot.connected)
+                        statusRow("当前设备", value: state.snapshot.clientName ?? "—")
+                        statusRow("语音识别", value: state.modelLoading ? "加载中…" : state.snapshot.model)
+                        statusRow("AI 文本处理", value: state.aiStatusLabel)
+                        statusRow("屏幕共享", value: state.screenSharing ? "运行中" : "未开启", good: state.screenSharing)
+                        statusRow("辅助功能", value: accessibilityGranted ? "已授权" : "未授权", good: accessibilityGranted)
+                    }
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                GroupBox("最近活动") {
+                    if state.recent.isEmpty {
+                        Text("还没有语音输入记录")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(state.recent.prefix(5).enumerated()), id: \.offset) { _, item in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.displayText)
+                                        .font(.system(size: 12))
+                                        .lineLimit(2)
+                                    Text("\(item.appName) · \(item.totalMs) ms · \(item.statusLabel)")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(20)
         }
-        .frame(width: 720, height: 520)
+    }
+
+    private func statCard(_ title: String, value: String, unit: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10))
+                Text(title)
+                    .font(.system(size: 11))
+            }
+            .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                Text(unit)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1)
+        )
+    }
+
+    private func statusRow(_ label: String, value: String, good: Bool? = nil) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 11))
+                .foregroundStyle(good == true ? Color.green : .primary)
+        }
+    }
+}
+
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case dashboard
+    case devices
+    case engine
+    case ai
+    case history
+    case screen
+    case general
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dashboard: return "总览"
+        case .devices: return "设备"
+        case .engine: return "语音引擎"
+        case .ai: return "AI 处理"
+        case .history: return "历史记录"
+        case .screen: return "屏幕共享"
+        case .general: return "设置"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .dashboard: return "rectangle.grid.2x2"
+        case .devices: return "wifi"
+        case .engine: return "waveform"
+        case .ai: return "wand.and.stars"
+        case .history: return "clock.arrow.circlepath"
+        case .screen: return "rectangle.on.rectangle"
+        case .general: return "gearshape"
+        }
+    }
+}
+
+struct SettingsView: View {
+    @State private var selection: SettingsSection = .dashboard
+
+    var body: some View {
+        NavigationSplitView {
+            List(SettingsSection.allCases, selection: $selection) { section in
+                Label(section.title, systemImage: section.icon)
+                    .tag(section)
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 150, ideal: 175, max: 215)
+        } detail: {
+            Group {
+                switch selection {
+                case .dashboard: DashboardView()
+                case .devices: ConnectionSettingsView()
+                case .engine: EngineSettingsView()
+                case .ai: AISettingsView()
+                case .history: HistoryPane()
+                case .screen: ScreenSettingsView()
+                case .general: GeneralPane()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 760, height: 560)
         .padding(.top, 4)
     }
 }
@@ -389,7 +581,7 @@ struct ConnectionSettingsView: View {
     }
 }
 
-struct VoiceSettingsView: View {
+struct EngineSettingsView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
@@ -426,6 +618,39 @@ struct VoiceSettingsView: View {
                         Button("下载语音模型（约 155 MB）") { state.installModel() }
                     }
                     Button("重新加载模型") { state.loadModel() }
+                    HStack {
+                        Button("校验模型文件") { state.verifyModel() }
+                        if let message = state.modelCheckMessage {
+                            Text(message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let active = ASRModelLocator.activeModelName {
+                        HStack {
+                            Text("已锁定版本：\(active)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("跟随最新版本") {
+                                ASRModelLocator.setActiveModel(name: nil)
+                                state.loadModel()
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                    if let rollback = ASRModelLocator.rollbackDirectories().first {
+                        HStack {
+                            Text("可回滚：\(rollback.lastPathComponent)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("回滚并加载") {
+                                ASRModelLocator.setActiveModel(name: rollback.lastPathComponent)
+                                state.loadModel()
+                            }
+                        }
+                    }
                 }
                 Text("模型来自 sherpa-onnx 官方 Release，解压到 ~/Library/Application Support/VoiceRelay/models/")
                     .font(.system(size: 11))
@@ -460,6 +685,279 @@ struct VoiceSettingsView: View {
             get: { state.settings[keyPath: keyPath] },
             set: { state.settings[keyPath: keyPath] = $0; state.saveSettings() }
         )
+    }
+}
+
+struct AISettingsView: View {
+    @EnvironmentObject var state: AppState
+    @State private var aiKeyInput = ""
+    @State private var sceneBundle = ""
+    @State private var sceneMode = TextMode.programmer.rawValue
+
+    var body: some View {
+        Form {
+            Section("AI 文本处理") {
+                Picker("默认处理模式", selection: binding(\.textMode)) {
+                    ForEach(TextMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.displayName).tag(mode.rawValue)
+                    }
+                }
+                Text("手机端可以随时切换模式；「极速输入」始终直接注入原始识别结果。AI 模式失败时自动回落为原文。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                TextField("服务地址（OpenAI 兼容）", text: binding(\.aiBaseURL), prompt: Text("https://api.openai.com/v1"))
+                    .textFieldStyle(.roundedBorder)
+                TextField("模型", text: binding(\.aiModel), prompt: Text("gpt-4o-mini"))
+                    .textFieldStyle(.roundedBorder)
+                SecureField("API Key（保存在钥匙串）", text: $aiKeyInput, prompt: Text("sk-…"))
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Text(state.aiKeyPresent ? "已保存 API Key（钥匙串）" : "未设置 API Key")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !aiKeyInput.isEmpty {
+                        Button("保存 Key") {
+                            state.setAIKey(aiKeyInput)
+                            aiKeyInput = ""
+                        }
+                    }
+                    if state.aiKeyPresent {
+                        Button("清除 Key") {
+                            state.setAIKey("")
+                            aiKeyInput = ""
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                TextField("翻译目标语言", text: binding(\.aiTargetLanguage), prompt: Text("English"))
+                    .textFieldStyle(.roundedBorder)
+                Text("文本是否会离开本机取决于这里的服务地址：留空时所有 AI 模式都回落为原文，只使用本地识别。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Section("场景自动化") {
+                if state.settings.sceneOverrides.isEmpty {
+                    Text("「智能场景」模式会按前台 App 自动选处理方式；这里可以覆盖默认匹配。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(state.settings.sceneOverrides.sorted(by: { $0.key < $1.key }), id: \.key) { entry in
+                        HStack {
+                            Text(entry.key)
+                                .font(.system(size: 11, design: .monospaced))
+                            Spacer()
+                            Text(TextMode(rawValue: entry.value)?.displayName ?? entry.value)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Button {
+                                state.settings.sceneOverrides.removeValue(forKey: entry.key)
+                                state.saveSettings()
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                HStack {
+                    TextField("Bundle ID 前缀", text: $sceneBundle, prompt: Text("com.apple.dt.xcode"))
+                        .textFieldStyle(.roundedBorder)
+                    Picker("", selection: $sceneMode) {
+                        ForEach(TextMode.allCases.filter { $0 != .auto && $0 != .command }, id: \.rawValue) { mode in
+                            Text(mode.displayName).tag(mode.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 140)
+                    Button("添加") {
+                        let key = sceneBundle.trimmingCharacters(in: .whitespaces)
+                        guard !key.isEmpty else { return }
+                        state.settings.sceneOverrides[key] = sceneMode
+                        sceneBundle = ""
+                        state.saveSettings()
+                    }
+                }
+                Text("仅对「智能场景」生效；前缀匹配不区分大小写。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<AppSettings, T>) -> Binding<T> {
+        Binding(
+            get: { state.settings[keyPath: keyPath] },
+            set: { state.settings[keyPath: keyPath] = $0; state.saveSettings() }
+        )
+    }
+}
+
+struct ScreenSettingsView: View {
+    @EnvironmentObject var state: AppState
+    @State private var screenBlacklistInput = ""
+
+    var body: some View {
+        Form {
+            Section("屏幕共享") {
+                Stepper("自动停止 \(state.settings.screenShareAutoStopMinutes) 分钟",
+                        value: binding(\.screenShareAutoStopMinutes), in: 0...60, step: 5)
+                Text("设为 0 表示不自动停止。锁屏、休眠或用户注销时会立即停止所有共享。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Toggle("输入密码时自动暂停画面", isOn: binding(\.screenSharePauseOnSecureInput))
+                Text("检测到 Secure Input（密码框、终端安全输入）时暂停视频轨道；手机保留最后一帧，解除后自动恢复。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Toggle("允许手机控制鼠标（触控板）", isOn: binding(\.screenControlEnabled))
+                Text("默认关闭。开启后，已配对的手机可以在共享画面里移动光标、点击、拖动和滚动；随时关掉立即失效。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                TextField("屏蔽的应用（Bundle ID 前缀，逗号分隔）", text: $screenBlacklistInput,
+                          prompt: Text("com.apple.keychainaccess, com.1password"))
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Text("自动跟随焦点时不会切到这些应用；手动选择也会被拒绝。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("保存") {
+                        state.settings.screenShareBlacklist = ScreenSharePolicy.parseBlacklist(screenBlacklistInput)
+                        state.saveSettings()
+                    }
+                }
+                .onAppear {
+                    if screenBlacklistInput.isEmpty {
+                        screenBlacklistInput = state.settings.screenShareBlacklist.joined(separator: ", ")
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<AppSettings, T>) -> Binding<T> {
+        Binding(
+            get: { state.settings[keyPath: keyPath] },
+            set: { state.settings[keyPath: keyPath] = $0; state.saveSettings() }
+        )
+    }
+}
+
+struct DiagnosticsSettingsView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        Form {
+            Section("诊断") {
+                HStack {
+                    Text("导出近 3 天的运行日志（ZIP 存到桌面，不含识别文本与按键内容）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("导出诊断日志") { state.exportDiagnostics() }
+                }
+                HStack {
+                    Text("清除本机诊断日志（JSONL，不含识别文本）。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清除诊断日志") { state.clearDiagnostics() }
+                }
+            }
+            Section("更新") {
+                HStack {
+                    Text(state.updateAvailable.map { "发现新版本 \($0)，已在浏览器打开发布页。" }
+                        ?? "检查 GitHub 上的最新版本；下载安装仍需手动完成。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("检查更新") { state.checkForUpdates() }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct HistoryPane: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("历史记录")
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+            Text("最近上屏记录，点击复制；最多保留 \(max(1, state.settings.recentTextLimit)) 条。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 18)
+                .padding(.top, 3)
+                .padding(.bottom, 8)
+            if state.recent.isEmpty {
+                Spacer()
+                VStack(spacing: 6) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.tertiary)
+                    Text("还没有上过屏")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                Spacer()
+            } else {
+                List(Array(state.recent.enumerated()), id: \.offset) { _, item in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.displayText)
+                                .font(.system(size: 12))
+                                .lineLimit(3)
+                            Text("\(item.appName) · \(item.totalMs) ms · \(item.statusLabel)")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("复制") { state.copy(item.displayText) }
+                            .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+}
+
+struct GeneralPane: View {
+    @State private var tab = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                Text("通用").tag(0)
+                Text("按键").tag(1)
+                Text("权限").tag(2)
+                Text("诊断").tag(3)
+                Text("关于").tag(4)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider()
+            Group {
+                switch tab {
+                case 1: KeysSettingsView()
+                case 2: PermissionsSettingsView()
+                case 3: DiagnosticsSettingsView()
+                case 4: AboutView()
+                default: GeneralSettingsView()
+                }
+            }
+        }
     }
 }
 

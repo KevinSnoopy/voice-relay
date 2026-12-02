@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../audio/opus_encoder.dart';
 import '../transport/tcp_transport.dart';
 import '../transport/transport.dart';
 import 'wire.dart';
@@ -24,6 +25,8 @@ class RelayResult {
     this.path,
     this.asrMs,
     this.injectMs,
+    this.raw,
+    this.mode,
   });
 
   final bool ok;
@@ -34,6 +37,10 @@ class RelayResult {
   final String? path;
   final int? asrMs;
   final int? injectMs;
+  /// Original ASR text before AI processing.
+  final String? raw;
+  /// Applied text mode (raw/punctuation/polish/work/programmer/translate).
+  final String? mode;
 
   factory RelayResult.fromJson(Map<String, dynamic> json) {
     return RelayResult(
@@ -45,6 +52,8 @@ class RelayResult {
       path: json['path'] as String?,
       asrMs: (json['asrMs'] as num?)?.toInt(),
       injectMs: (json['injectMs'] as num?)?.toInt(),
+      raw: json['raw'] as String?,
+      mode: json['mode'] as String?,
     );
   }
 }
@@ -61,7 +70,23 @@ class VoiceRelayClient {
   final List<Frame> _inbox = <Frame>[];
   final StreamController<Frame> _frames = StreamController<Frame>.broadcast();
   final List<int> _pcm = <int>[];
+  final OpusFrameEncoder _opus = OpusFrameEncoder();
+  bool _opusReady = false;
   Timer? _pingTimer;
+
+  String get codecLabel => _opusReady ? 'opus' : 'pcm16';
+
+  /// Tries to prepare the Opus encoder; PCM16 stays in use when unavailable.
+  Future<bool> enableOpus() async {
+    if (_opusReady) return true;
+    try {
+      await _opus.init();
+      _opusReady = _opus.available;
+    } catch (_) {
+      _opusReady = false;
+    }
+    return _opusReady;
+  }
 
   int _audioSeq = 0;
   int _packets = 0;
@@ -77,6 +102,8 @@ class VoiceRelayClient {
   String transportName = '';
 
   void Function(int level)? onLevel;
+  /// Live partial transcript pushed by the Mac while recording (opt-in).
+  void Function(String text)? onPartial;
   void Function(String app, String bundleId, String focus, bool editable)? onFrontApp;
   void Function(String backend, String model)? onState;
   void Function()? onDisconnected;
@@ -93,6 +120,14 @@ class VoiceRelayClient {
     final transport = TcpTransport(host: host, port: port);
     await transport.connect();
     await connectWith(transport, code: code, name: name, label: '局域网');
+  }
+
+  /// Protocol negotiation: an older Mac may omit `v`; a mismatched value means
+/// the two ends cannot talk, so fail fast with an actionable message.
+  static void ensureProtocolVersion(int? macVersion) {
+    if (macVersion != null && macVersion != protocolVersion) {
+      throw RelayException('Mac 端协议版本 v$macVersion 不兼容，请升级 Mac 端或手机端');
+    }
   }
 
   Future<void> connectWith(
@@ -123,6 +158,8 @@ class VoiceRelayClient {
 
       final ack = await _waitFor(MsgType.helloAck, const Duration(seconds: 8));
       final ackJson = decodeJson(ack.payload);
+      final macVersion = (ackJson['v'] as num?)?.toInt();
+      ensureProtocolVersion(macVersion);
       macName = ackJson['name'] as String? ?? 'Mac';
       backend = ackJson['backend'] as String? ?? 'A';
       model = ackJson['model'] as String? ?? '';
@@ -166,20 +203,32 @@ class VoiceRelayClient {
     _inbox.clear();
     _decoder.reset();
     _pcm.clear();
+    _opus.destroy();
+    _opusReady = false;
   }
 
-  void startStream() {
+  void startStream({bool livePreview = false}) {
     if (!_connected) throw RelayException('还没有连接 Mac');
     _pcm.clear();
     _audioSeq = 0;
     _packets = 0;
     _audioMs = 0;
-    _sendJson(MsgType.streamStart, <String, dynamic>{'sr': 16000, 'ch': 1, 'codec': 'pcm16'});
+    _sendJson(MsgType.streamStart, <String, dynamic>{
+      'sr': 16000,
+      'ch': 1,
+      'codec': _opusReady ? 'opus' : 'pcm16',
+      if (livePreview) 'partial': true,
+    });
   }
 
-  /// Feed any-size PCM16 mono 16 kHz chunks; frames are cut to 40 ms.
+  /// Feed any-size PCM16 mono 16 kHz chunks. With Opus they are encoded into
+  /// 40 ms packets; otherwise frames are cut to 40 ms PCM16.
   void sendPcm(List<int> chunk) {
     if (!_connected) return;
+    if (_opusReady) {
+      _opus.encode(chunk, (packet) => _sendAudio(packet));
+      return;
+    }
     _pcm.addAll(chunk);
     const frameBytes = 640 * 2;
     while (_pcm.length >= frameBytes) {
@@ -189,16 +238,39 @@ class VoiceRelayClient {
     }
   }
 
-  Future<RelayResult> stopStream() async {
+  Future<RelayResult> stopStream({
+    String mode = 'raw',
+    String? lang,
+    bool inject = true,
+  }) async {
     if (!_connected) throw RelayException('连接已断开');
-    if (_pcm.isNotEmpty) {
+    if (_opusReady) {
+      _opus.flush((packet) => _sendAudio(packet));
+    } else if (_pcm.isNotEmpty) {
       final rest = List<int>.from(_pcm);
       _pcm.clear();
       _sendAudio(rest);
     }
-    _sendJson(MsgType.streamStop, <String, dynamic>{'n': _packets});
-    final frame = await _waitFor(MsgType.result, const Duration(seconds: 5), failOnError: false);
+    _sendJson(MsgType.streamStop, <String, dynamic>{
+      'n': _packets,
+      'mode': mode,
+      'inject': inject,
+      if (lang != null && lang.isNotEmpty) 'lang': lang,
+    });
+    final frame = await _waitFor(MsgType.result, const Duration(seconds: 25), failOnError: false);
     return RelayResult.fromJson(decodeJson(frame.payload));
+  }
+
+  /// Confirm mode: inject a reviewed/edited string at the Mac cursor.
+  Future<void> injectText(String text) async {
+    final ack = await sendCommand(
+      0x10,
+      args: <String, dynamic>{'text': text},
+      timeout: const Duration(seconds: 8),
+    );
+    if (ack['ok'] != true) {
+      throw RelayException('输入失败：${ack['code'] ?? '未知错误'}');
+    }
   }
 
   Future<void> cancelStream() async {
@@ -308,6 +380,10 @@ class VoiceRelayClient {
           case MsgType.level:
             final json = decodeJson(frame.payload);
             onLevel?.call((json['level'] as num?)?.toInt() ?? 0);
+            final partial = json['partial'] as String?;
+            if (partial != null && partial.isNotEmpty) {
+              onPartial?.call(partial);
+            }
             break;
           case MsgType.state:
             final json = decodeJson(frame.payload);

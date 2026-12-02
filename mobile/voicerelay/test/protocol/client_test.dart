@@ -45,6 +45,92 @@ void main() {
     expect(result.injectMs, 20);
   });
 
+  test('confirm-mode result carries raw text and mode', () {
+    final result = RelayResult.fromJson(<String, dynamic>{
+      'ok': true,
+      'text': '这是润色后的文本。',
+      'ms': 900,
+      'len': 9,
+      'path': 'confirm',
+      'asrMs': 300,
+      'injectMs': 0,
+      'raw': '呃那个这是润色后的文本',
+      'mode': 'polish',
+    });
+
+    expect(result.path, 'confirm');
+    expect(result.raw, '呃那个这是润色后的文本');
+    expect(result.mode, 'polish');
+  });
+
+  test('stopStream sends mode and confirm flag; injectText sends 0x10 command', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+      expect(client.isConnected, isTrue);
+
+      RelayResult? result;
+      Object? failure;
+      client
+          .stopStream(mode: 'polish', inject: false)
+          .then((value) => result = value, onError: (Object error) => failure = error);
+      async.flushMicrotasks();
+      expect(failure, isNull);
+      expect(result?.path, 'confirm');
+      expect(result?.mode, 'polish');
+      final stopPayload = decodeJson(transport.lastStreamStop!);
+      expect(stopPayload['mode'], 'polish');
+      expect(stopPayload['inject'], false);
+
+      var sent = false;
+      client.injectText('确认后的文本').then((_) => sent = true, onError: (Object _) {});
+      async.flushMicrotasks();
+      expect(sent, isTrue);
+      expect(transport.lastCommandSubtype, 0x10);
+      final commandArgs = decodeJson(transport.lastCommandArgs!);
+      expect(commandArgs['text'], '确认后的文本');
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('protocol version negotiation', () {
+    expect(() => VoiceRelayClient.ensureProtocolVersion(null), returnsNormally);
+    expect(() => VoiceRelayClient.ensureProtocolVersion(1), returnsNormally);
+    expect(
+      () => VoiceRelayClient.ensureProtocolVersion(2),
+      throwsA(isA<RelayException>()),
+    );
+  });
+
+  test('live preview flag is sent and partial transcripts surface', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      final partials = <String>[];
+      client.onPartial = partials.add;
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      client.startStream(livePreview: true);
+      async.flushMicrotasks();
+      expect(decodeJson(transport.lastStreamStart!)['partial'], true);
+
+      transport.emit(Frame(
+        type: MsgType.level,
+        payload: encodeJson(<String, dynamic>{'level': 42, 'partial': '你好世界'}),
+      ).encode());
+      async.flushMicrotasks();
+      expect(partials, <String>['你好世界']);
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
   test('frame decoder accepts fragmented pong and state frames', () {
     final pong = Frame(type: MsgType.pong, payload: uint32le(123)).encode();
     final state = Frame(
@@ -141,9 +227,15 @@ class _FakeTransport implements RelayTransport {
   final bool respondToPing;
   final _incoming = StreamController<List<int>>.broadcast(sync: true);
   final _decoder = FrameDecoder();
+  List<int>? lastStreamStart;
+  List<int>? lastStreamStop;
+  List<int>? lastCommandArgs;
+  int? lastCommandSubtype;
 
   @override
   Stream<List<int>> get incoming => _incoming.stream;
+
+  void emit(List<int> bytes) => _incoming.add(bytes);
 
   @override
   Future<void> connect() async {}
@@ -170,6 +262,36 @@ class _FakeTransport implements RelayTransport {
           _incoming.add(Frame(
             type: MsgType.authOk,
             payload: encodeJson(<String, dynamic>{'session': 'test-session'}),
+          ).encode());
+          break;
+        case MsgType.streamStart:
+          lastStreamStart = frame.payload;
+          break;
+        case MsgType.streamStop:
+          lastStreamStop = frame.payload;
+          _incoming.add(Frame(
+            type: MsgType.result,
+            payload: encodeJson(<String, dynamic>{
+              'ok': true,
+              'text': '确认文本',
+              'ms': 900,
+              'len': 4,
+              'path': 'confirm',
+              'raw': '原文',
+              'mode': 'polish',
+            }),
+          ).encode());
+          break;
+        case MsgType.command:
+          lastCommandSubtype = frame.payload[0];
+          lastCommandArgs = frame.payload.sublist(5);
+          _incoming.add(Frame(
+            type: MsgType.commandAck,
+            payload: encodeJson(<String, dynamic>{
+              'sub': frame.payload[0],
+              'ok': true,
+              'code': 'ax',
+            }),
           ).encode());
           break;
         case MsgType.ping:

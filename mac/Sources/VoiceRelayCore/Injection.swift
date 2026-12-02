@@ -20,17 +20,43 @@ public struct InjectOutcome {
     public var path: InjectPath
     public var reason: String?
     public var frontBundleId: String?
+    /// The target application still held focus for the whole transaction.
+    public var focusStable: Bool
+    /// A readback confirmed the injected text actually landed.
+    public var verified: Bool
+    /// Paste path only: the previous clipboard was restored (nobody replaced it meanwhile).
+    public var clipboardRestored: Bool?
 
-    public init(ok: Bool, path: InjectPath, reason: String? = nil, frontBundleId: String? = nil) {
+    public init(
+        ok: Bool,
+        path: InjectPath,
+        reason: String? = nil,
+        frontBundleId: String? = nil,
+        focusStable: Bool = true,
+        verified: Bool = false,
+        clipboardRestored: Bool? = nil
+    ) {
         self.ok = ok
         self.path = path
         self.reason = reason
         self.frontBundleId = frontBundleId
+        self.focusStable = focusStable
+        self.verified = verified
+        self.clipboardRestored = clipboardRestored
     }
 }
 
 public protocol TextInjecting: AnyObject {
     func inject(_ text: String) -> InjectOutcome
+}
+
+/// Decides whether the paste fallback may put the old clipboard back.
+/// If the change count moved past our own write, the user copied something new
+/// during injection and that content must win over the restore.
+public enum ClipboardRestorePolicy {
+    public static func shouldRestore(writeChangeCount: Int, currentChangeCount: Int) -> Bool {
+        currentChangeCount == writeChangeCount
+    }
 }
 
 public final class TextInjector: TextInjecting {
@@ -41,10 +67,14 @@ public final class TextInjector: TextInjecting {
     }
 
     public func inject(_ text: String) -> InjectOutcome {
-        guard !text.isEmpty else { return InjectOutcome(ok: false, path: .clipboard, reason: "empty_text") }
+        guard !text.isEmpty else {
+            return InjectOutcome(ok: false, path: .clipboard, reason: "empty_text")
+        }
         let front = NSWorkspace.shared.frontmostApplication
         let bundleId = front?.bundleIdentifier
 
+        // Injection transaction: validate the target, then inject, then verify
+        // that the same app kept focus and the text really landed.
         if IsSecureEventInputEnabled() {
             return InjectOutcome(ok: false, path: .none, reason: "secure_input", frontBundleId: bundleId)
         }
@@ -53,23 +83,89 @@ public final class TextInjector: TextInjecting {
         }
 
         let pid = front.processIdentifier
-        guard let element = AXFocus.injectionTarget(pid: pid) else {
+        var element = AXFocus.injectionTarget(pid: pid)
+        if element == nil {
+            // Electron/Chromium builds its AX tree asynchronously after the
+            // opt-in; poll briefly (VS Code needs ~1.2 s) before giving up.
+            AXFocus.requestAccessibilityTree(pid: pid)
+            let deadline = Date().addingTimeInterval(2.5)
+            while element == nil, Date() < deadline {
+                usleep(200_000)
+                element = AXFocus.injectionTarget(pid: pid)
+            }
+        }
+        guard let element else {
             return InjectOutcome(ok: false, path: .none, reason: "no_focus", frontBundleId: bundleId)
         }
         let webEditable = AXFocus.isWebEditable(element)
+
+        var path: InjectPath?
+        var verified = false
         if webEditable, injectViaUnicode(text, pid: pid, element: element) {
-            return InjectOutcome(ok: true, path: .unicode, frontBundleId: bundleId)
+            path = .unicode
+            verified = true
+        } else if !webEditable, injectViaAX(text, element: element) {
+            path = .ax
+            verified = true
+        } else if !webEditable, injectViaUnicode(text, pid: pid, element: element) {
+            path = .unicode
+            verified = true
+        } else if webEditable || allowPasteFallback {
+            let result = injectViaPaste(text, pid: pid, element: element)
+            if result.delivered {
+                path = .paste
+                verified = true
+                return finish(text: text, path: .paste, verified: verified, clipboardRestored: result.clipboardRestored, pid: pid)
+            }
+            return finish(
+                text: text,
+                path: .none,
+                verified: false,
+                clipboardRestored: result.clipboardRestored,
+                pid: pid,
+                reason: "direct_injection_failed"
+            )
         }
-        if !webEditable, injectViaAX(text, element: element) {
-            return InjectOutcome(ok: true, path: .ax, frontBundleId: bundleId)
+
+        guard let path else {
+            return finish(text: text, path: .none, verified: false, clipboardRestored: nil, pid: pid, reason: "direct_injection_failed")
         }
-        if !webEditable, injectViaUnicode(text, pid: pid, element: element) {
-            return InjectOutcome(ok: true, path: .unicode, frontBundleId: bundleId)
+        return finish(text: text, path: path, verified: verified, clipboardRestored: nil, pid: pid)
+    }
+
+    /// COMMIT/ROLLBACK check shared by every injection path: the frontmost app
+    /// must not have changed under our feet while typing.
+    private func finish(
+        text: String,
+        path: InjectPath,
+        verified: Bool,
+        clipboardRestored: Bool?,
+        pid: pid_t,
+        reason: String? = nil
+    ) -> InjectOutcome {
+        let nowFront = NSWorkspace.shared.frontmostApplication
+        let sameApp = nowFront?.processIdentifier == pid
+        let bundleId = nowFront?.bundleIdentifier
+        if !sameApp, !verified {
+            return InjectOutcome(
+                ok: false,
+                path: path,
+                reason: "focus_changed",
+                frontBundleId: bundleId,
+                focusStable: false,
+                verified: verified,
+                clipboardRestored: clipboardRestored
+            )
         }
-        if (webEditable || allowPasteFallback), injectViaPaste(text, pid: pid, element: element) {
-            return InjectOutcome(ok: true, path: .paste, frontBundleId: bundleId)
-        }
-        return InjectOutcome(ok: false, path: .none, reason: "direct_injection_failed", frontBundleId: bundleId)
+        return InjectOutcome(
+            ok: verified,
+            path: path,
+            reason: verified ? reason : (reason ?? "direct_injection_failed"),
+            frontBundleId: bundleId,
+            focusStable: sameApp,
+            verified: verified,
+            clipboardRestored: clipboardRestored
+        )
     }
 
     // MARK: - AX
@@ -98,9 +194,18 @@ public final class TextInjector: TextInjecting {
     // MARK: - Unicode
 
     private func injectViaUnicode(_ text: String, pid: pid_t, element: AXUIElement) -> Bool {
-        if let focused = AXFocus.focusedElement(pid: pid), CFEqual(focused, element) {
-        } else {
-            guard AXFocus.setFocused(element) else { return false }
+        func focusedElement() -> AXUIElement? {
+            guard let focused = AXFocus.focusedElement(pid: pid) else { return nil }
+            return CFEqual(focused, element) ? focused : nil
+        }
+        if focusedElement() == nil {
+            _ = AXFocus.setFocused(element)
+            if focusedElement() == nil {
+                // Electron/web inputs may ignore AXFocused; click into them.
+                AXFocus.clickCenter(element)
+                usleep(200_000)
+            }
+            guard focusedElement() != nil else { return false }
         }
         guard let before = AXFocus.stringValue(element) else { return false }
         let source = CGEventSource(stateID: .hidSystemState)
@@ -134,12 +239,17 @@ public final class TextInjector: TextInjecting {
 
     // MARK: - Paste
 
-    private func injectViaPaste(_ text: String, pid: pid_t, element: AXUIElement) -> Bool {
+    private struct PasteOutcome {
+        var delivered: Bool
+        var clipboardRestored: Bool
+    }
+
+    private func injectViaPaste(_ text: String, pid: pid_t, element: AXUIElement) -> PasteOutcome {
         if let focused = AXFocus.focusedElement(pid: pid), CFEqual(focused, element) {
         } else {
-            guard AXFocus.setFocused(element) else { return false }
+            guard AXFocus.setFocused(element) else { return PasteOutcome(delivered: false, clipboardRestored: true) }
         }
-        guard let before = AXFocus.stringValue(element) else { return false }
+        guard let before = AXFocus.stringValue(element) else { return PasteOutcome(delivered: false, clipboardRestored: true) }
         let pasteboard = NSPasteboard.general
         let savedItems = pasteboard.pasteboardItems?.map { item -> [NSPasteboard.PasteboardType: Data] in
             var snapshot: [NSPasteboard.PasteboardType: Data] = [:]
@@ -150,15 +260,19 @@ public final class TextInjector: TextInjecting {
         } ?? []
 
         pasteboard.clearContents()
-        guard pasteboard.setString(text, forType: .string) else { return false }
+        guard pasteboard.setString(text, forType: .string) else {
+            restorePasteboard(savedItems)
+            return PasteOutcome(delivered: false, clipboardRestored: true)
+        }
+        let writeChangeCount = pasteboard.changeCount
 
         guard let source = CGEventSource(stateID: .hidSystemState),
               let commandDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true),
               let commandUp = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false),
               let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
-            restorePasteboard(savedItems)
-            return false
+            let restored = restorePasteboardIfUntouched(savedItems, writeChangeCount: writeChangeCount)
+            return PasteOutcome(delivered: false, clipboardRestored: restored)
         }
         commandDown.postToPid(pid)
         usleep(30_000)
@@ -180,8 +294,35 @@ public final class TextInjector: TextInjecting {
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
+        let restored = restorePasteboardIfUntouched(savedItems, writeChangeCount: writeChangeCount, deadline: delivered ? Date().addingTimeInterval(0.35) : nil)
+        return PasteOutcome(delivered: delivered, clipboardRestored: restored)
+    }
+
+    /// Restores only when the clipboard still holds exactly what this injection wrote.
+    /// A changed change-count means the user copied something new; never overwrite it.
+    @discardableResult
+    private func restorePasteboardIfUntouched(
+        _ savedItems: [[NSPasteboard.PasteboardType: Data]],
+        writeChangeCount: Int,
+        deadline: Date? = nil
+    ) -> Bool {
+        let pasteboard = NSPasteboard.general
+        // Some apps consume the paste asynchronously; give them a moment but never
+        // restore over a clipboard the user replaced in the meantime.
+        if let deadline {
+            while Date() < deadline {
+                if pasteboard.changeCount != writeChangeCount { return false }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+        guard ClipboardRestorePolicy.shouldRestore(
+            writeChangeCount: writeChangeCount,
+            currentChangeCount: pasteboard.changeCount
+        ) else {
+            return false
+        }
         restorePasteboard(savedItems)
-        return delivered
+        return true
     }
 
     private func restorePasteboard(_ savedItems: [[NSPasteboard.PasteboardType: Data]]) {
@@ -269,6 +410,29 @@ public enum AXFocus {
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
     }
 
+    /// Some Electron/web inputs ignore AXFocused; a real click at the element
+    /// center is the reliable way to move their caret.
+    @discardableResult
+    public static func clickCenter(_ element: AXUIElement) -> Bool {
+        guard let posValue = copyAttribute(element, kAXPositionAttribute),
+              let sizeValue = copyAttribute(element, kAXSizeAttribute) else { return false }
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(posValue as! AXValue, .cgPoint, &position),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
+              size.width > 20, size.height > 10 else { return false }
+        let center = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) else {
+            return false
+        }
+        down.post(tap: .cghidEventTap)
+        usleep(30_000)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
     public static func raiseWindow(for element: AXUIElement) {
         guard let windowValue = copyAttribute(element, kAXWindowAttribute) else { return }
         let window = windowValue as! AXUIElement
@@ -316,6 +480,14 @@ public enum AXFocus {
             }
         }
         return roleName
+    }
+
+    /// Chromium/Electron apps (VS Code, Slack, Notion, 飞书…) only build their
+    /// accessibility tree after an AX client opts in. Set the private
+    /// AXManualAccessibility flag so focused/editable elements become visible.
+    public static func requestAccessibilityTree(pid: pid_t) {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
     public static func firstEditableElement(pid: pid_t) -> AXUIElement? {
@@ -402,6 +574,51 @@ public final class AppController {
             editable: AXFocus.isEditable(element)
         )
     }
+
+    /// Voice command helper: resolve an app by localized name / alias and switch.
+    public func switchApp(matching query: String) -> CommandResult {
+        let normalized = query.lowercased().replacingOccurrences(of: " ", with: "")
+        if let bundleId = Self.appAliases[normalized] {
+            return switchApp(bundleId: bundleId)
+        }
+        let running = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        let candidate = running.first { app in
+            let name = (app.localizedName ?? "").lowercased().replacingOccurrences(of: " ", with: "")
+            guard !name.isEmpty else { return false }
+            return name.contains(normalized) || normalized.contains(name)
+        }
+        if let bundleId = candidate?.bundleIdentifier {
+            return switchApp(bundleId: bundleId)
+        }
+        return CommandResult(ok: false, code: "app_not_found", detail: query)
+    }
+
+    private static let appAliases: [String: String] = [
+        "微信": "com.tencent.xinWeChat",
+        "wechat": "com.tencent.xinWeChat",
+        "飞书": "com.electron.lark",
+        "lark": "com.electron.lark",
+        "chrome": "com.google.Chrome",
+        "谷歌浏览器": "com.google.Chrome",
+        "safari": "com.apple.Safari",
+        "浏览器": "com.apple.Safari",
+        "vscode": "com.microsoft.VSCode",
+        "代码": "com.microsoft.VSCode",
+        "xcode": "com.apple.dt.Xcode",
+        "终端": "com.apple.Terminal",
+        "terminal": "com.apple.Terminal",
+        "备忘录": "com.apple.Notes",
+        "notes": "com.apple.Notes",
+        "文本编辑": "com.apple.TextEdit",
+        "textedit": "com.apple.TextEdit",
+        "邮件": "com.apple.mail",
+        "mail": "com.apple.mail",
+        "访达": "com.apple.finder",
+        "finder": "com.apple.finder",
+        "日历": "com.apple.iCal",
+        "calendar": "com.apple.iCal",
+    ]
 
     public func switchApp(bundleId: String) -> CommandResult {
         let target: NSRunningApplication

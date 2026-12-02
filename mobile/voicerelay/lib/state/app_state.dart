@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -8,10 +9,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/recorder.dart';
 import '../protocol/client.dart';
+import '../services/status_notifications.dart';
 import 'history_entry.dart';
+import 'saved_device.dart';
 import '../transport/ble_transport.dart';
 
-enum Phase { disconnected, connecting, connected, listening, recognizing, delivered, submitted, failed }
+enum Phase { disconnected, connecting, connected, listening, recognizing, review, delivered, submitted, failed }
+
+/// Text modes mirror the Mac TextMode enum (docs: AI is optional, raw always works).
+const List<TextModeOption> textModeOptions = <TextModeOption>[
+  TextModeOption('raw', '极速输入', '原文直接注入'),
+  TextModeOption('auto', '智能场景', '按 Mac 前台 App 自动选择'),
+  TextModeOption('punctuation', '智能标点', '本地补标点、断句'),
+  TextModeOption('polish', 'AI 润色', '表达更自然'),
+  TextModeOption('work', '正式表达', '适合工作场景'),
+  TextModeOption('programmer', '程序员模式', '保留技术术语'),
+  TextModeOption('translate', '翻译模式', '翻译后输入'),
+  TextModeOption('summarize', '总结要点', '整理为要点列表'),
+  TextModeOption('polishTranslate', '润色+翻译', '先润色再翻译'),
+  TextModeOption('command', '语音命令', '说「切换到 VS Code」「撤销」等'),
+];
+
+class TextModeOption {
+  const TextModeOption(this.id, this.label, this.hint);
+  final String id;
+  final String label;
+  final String hint;
+}
 
 enum AppScreen { welcome, permissions, discover, home }
 
@@ -26,6 +50,8 @@ class QuickCommandResult {
 class AppState extends ChangeNotifier with WidgetsBindingObserver {
   final VoiceRelayClient client = VoiceRelayClient();
   final MicRecorder recorder = MicRecorder();
+  final StatusNotifications _notifications = StatusNotifications();
+  bool _statusNotificationStarted = false;
 
   Phase phase = Phase.disconnected;
   AppScreen screen = AppScreen.welcome;
@@ -41,6 +67,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool frontEditable = true;
   String recentText = '';
   List<HistoryEntry> history = <HistoryEntry>[];
+  List<SavedDevice> savedDevices = <SavedDevice>[];
   int latencyMs = 0;
   int level = 0;
   String? error;
@@ -54,6 +81,25 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool permissionsLoaded = false;
   DateTime? recentAt;
   DateTime? startedAt;
+  String textMode = 'raw';
+  bool confirmMode = false;
+  bool livePreview = true;
+  bool saveHistory = true;
+  String translateLang = 'English';
+  String pendingText = '';
+  String? pendingRaw;
+  String? pendingMode;
+
+  String? get pendingModeLabel {
+    final id = pendingMode;
+    if (id == null) return null;
+    for (final option in textModeOptions) {
+      if (option.id == id) return option.label;
+    }
+    return null;
+  }
+  String partialText = '';
+  List<String> quickPhrases = <String>['收到，我看一下。', '好的，马上处理。', '我在开会，稍后回复。'];
 
   Timer? _ticker;
   bool _cancelBySwipe = false;
@@ -66,6 +112,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     client.onLevel = (value) {
       level = value;
+      notifyListeners();
+    };
+    client.onPartial = (text) {
+      if (phase != Phase.listening) return;
+      partialText = text;
       notifyListeners();
     };
     client.onFrontApp = (app, bundle, focus, editable) {
@@ -83,11 +134,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _stopRequested = false;
       startedAt = null;
       level = 0;
+      partialText = '';
       frontApp = '';
       frontBundle = '';
       frontFocus = '';
       frontEditable = false;
       unawaited(_resetRecording());
+      _statusNotificationStarted = false;
+      unawaited(_notifications.hide());
       if (phase != Phase.disconnected) {
         phase = Phase.disconnected;
         error = '连接中断了，先检查 Mac 端是否在运行';
@@ -108,7 +162,22 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     code = prefs.getString('code') ?? '';
     bleDeviceId = prefs.getString('bleDevice') ?? '';
     recentText = prefs.getString('recentText') ?? '';
+    textMode = prefs.getString('textMode') ?? 'raw';
+    confirmMode = prefs.getBool('confirmMode') ?? false;
+    livePreview = prefs.getBool('livePreview') ?? true;
+    saveHistory = prefs.getBool('saveHistory') ?? true;
+    translateLang = prefs.getString('translateLang') ?? 'English';
+    final storedPhrases = prefs.getString('quickPhrases');
+    if (storedPhrases != null && storedPhrases.isNotEmpty) {
+      try {
+        final value = jsonDecode(storedPhrases);
+        if (value is List) {
+          quickPhrases = value.whereType<String>().toList();
+        }
+      } catch (_) {}
+    }
     history = HistoryEntry.decodeList(prefs.getString('history'));
+    savedDevices = SavedDevice.decodeList(prefs.getString('savedDevices'));
     if (host.isNotEmpty) {
       screen = AppScreen.home;
     }
@@ -153,15 +222,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     try {
       await client.connect(host: host, port: port, code: code, name: name ?? '语音遥控');
+      await client.enableOpus();
       macName = client.macName;
       transportLabel = client.transportName;
       phase = Phase.connected;
       screen = AppScreen.home;
       markLocalNetworkVerified();
+      unawaited(_requestNotificationPermission());
+      _syncStatusNotification();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('host', host);
       await prefs.setInt('port', port);
       await prefs.setString('code', code);
+      await _rememberDevice(host: host, port: port, code: code, name: macName);
       return true;
     } catch (e) {
       phase = Phase.disconnected;
@@ -194,12 +267,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await transport.connect();
       await client.connectWith(transport, code: chosenCode, name: '语音遥控', label: '蓝牙');
+      await client.enableOpus();
       code = chosenCode;
       macName = client.macName;
       transportLabel = '蓝牙';
       bleDeviceId = device.remoteId.str;
       phase = Phase.connected;
       screen = AppScreen.home;
+      unawaited(_requestNotificationPermission());
+      _syncStatusNotification();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('code', code);
       await prefs.setString('bleDevice', bleDeviceId);
@@ -218,8 +294,65 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> disconnect() async {
     await _resetRecording();
     await client.close();
+    _statusNotificationStarted = false;
+    unawaited(_notifications.hide());
     phase = Phase.disconnected;
     screen = AppScreen.discover;
+    notifyListeners();
+  }
+
+  Future<void> _requestNotificationPermission() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await Permission.notification.request();
+    } catch (_) {}
+  }
+
+  void _syncStatusNotification() {
+    if (!StatusNotifications.supported) return;
+    if (!connected) {
+      if (_statusNotificationStarted) {
+        _statusNotificationStarted = false;
+        unawaited(_notifications.hide());
+      }
+      return;
+    }
+    final mac = macName.isEmpty ? 'Mac' : macName;
+    final (String title, String text) = switch (phase) {
+      Phase.listening => ('正在收音…', '松手后自动识别并输入 Mac'),
+      Phase.recognizing => ('正在识别…', '在 Mac 上处理，不会上传音频'),
+      Phase.review => ('等待确认', '打开 VoiceRelay 检查发送内容'),
+      _ => ('已连接 $mac', '按住手机说话，字会出现在 Mac 上'),
+    };
+    if (!_statusNotificationStarted) {
+      _statusNotificationStarted = true;
+      unawaited(_notifications.start(title, text));
+    } else {
+      unawaited(_notifications.update(title, text));
+    }
+  }
+
+  Future<void> _rememberDevice({required String host, required int port, required String code, String name = ''}) async {
+    if (host.isEmpty) return;
+    final device = SavedDevice(host: host, port: port, code: code, name: name.isEmpty ? host : name);
+    savedDevices.removeWhere((item) => item.id == device.id);
+    savedDevices.insert(0, device);
+    if (savedDevices.length > 10) {
+      savedDevices = savedDevices.sublist(0, 10);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('savedDevices', SavedDevice.encodeList(savedDevices));
+    notifyListeners();
+  }
+
+  Future<bool> connectSaved(SavedDevice device) {
+    return connect(address: device.host, newPort: device.port, newCode: device.code);
+  }
+
+  Future<void> removeSavedDevice(String id) async {
+    savedDevices = savedDevices.where((item) => item.id != id).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('savedDevices', SavedDevice.encodeList(savedDevices));
     notifyListeners();
   }
 
@@ -296,15 +429,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> startRecording() async {
-    if (!connected || _recordingStarting || phase == Phase.listening || phase == Phase.recognizing) return;
+    if (!connected || _recordingStarting || phase == Phase.listening || phase == Phase.recognizing || phase == Phase.review) return;
     _recordingStarting = true;
     _stopRequested = false;
     _cancelBySwipe = false;
     error = null;
     notice = null;
     level = 0;
+    partialText = '';
     try {
-      client.startStream();
+      client.startStream(livePreview: livePreview);
       await recorder.start((Uint8List chunk) => client.sendPcm(chunk));
       if (!connected) {
         await recorder.stop();
@@ -312,6 +446,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
       startedAt = DateTime.now();
       phase = Phase.listening;
+      _syncStatusNotification();
       _ticker?.cancel();
       _ticker = Timer.periodic(const Duration(milliseconds: 250), (_) {
         final start = startedAt;
@@ -354,6 +489,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _ticker = null;
     await recorder.stop();
     startedAt = null;
+    partialText = '';
     if (!connected) {
       phase = Phase.disconnected;
       error = '连接中断了，先检查 Mac 端是否在运行';
@@ -363,16 +499,52 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (cancel || _cancelBySwipe) {
       await client.cancelStream();
       phase = connected ? Phase.connected : Phase.disconnected;
+      _syncStatusNotification();
       notifyListeners();
       return;
     }
     phase = Phase.recognizing;
+    _syncStatusNotification();
     notifyListeners();
     try {
-      final result = await client.stopStream();
+      final result = await client.stopStream(
+        mode: textMode,
+        lang: textMode == 'translate' ? translateLang : null,
+        inject: !confirmMode,
+      );
       if (!connected) {
         phase = Phase.disconnected;
         error = '连接中断了，先检查 Mac 端是否在运行';
+        notifyListeners();
+        return;
+      }
+      if (result.path == 'confirm') {
+        if (result.text.isNotEmpty) {
+          pendingText = result.text;
+          pendingRaw = result.raw;
+          pendingMode = result.mode;
+          latencyMs = result.ms;
+          recentAt = DateTime.now();
+          phase = Phase.review;
+          error = null;
+        } else {
+          phase = Phase.connected;
+          error = humanReason('empty_text');
+        }
+        _syncStatusNotification();
+        notifyListeners();
+        return;
+      }
+      if (result.path == 'command') {
+        latencyMs = result.ms;
+        if (result.ok) {
+          phase = Phase.delivered;
+          notice = result.text.isEmpty ? '命令已执行' : result.text;
+          error = null;
+        } else {
+          phase = Phase.failed;
+          error = humanReason(result.reason ?? 'command_not_recognized');
+        }
         notifyListeners();
         return;
       }
@@ -391,12 +563,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       phase = connected ? Phase.failed : Phase.disconnected;
       error = connected ? e.toString() : '连接中断了，先检查 Mac 端是否在运行';
     }
+    _syncStatusNotification();
     notifyListeners();
   }
 
   Future<void> _recordHistory(RelayResult result) async {
     final text = result.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty || !saveHistory) return;
     final now = DateTime.now();
     final entry = HistoryEntry(
       id: '${now.microsecondsSinceEpoch}',
@@ -412,6 +585,204 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (history.length > 100) {
       history = history.sublist(0, 100);
     }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('history', HistoryEntry.encodeList(history));
+    notifyListeners();
+  }
+
+  /// Confirm mode: inject the reviewed (possibly edited) text at the Mac cursor.
+  Future<void> sendPending([String? edited]) async {
+    final text = (edited ?? pendingText).trim();
+    if (text.isEmpty) return;
+    if (!connected) {
+      error = '连接断了，先重连再发送';
+      phase = Phase.disconnected;
+      notifyListeners();
+      return;
+    }
+    busy = true;
+    notifyListeners();
+    try {
+      await client.injectText(text);
+      pendingText = '';
+      pendingRaw = null;
+      pendingMode = null;
+      recentText = text;
+      recentAt = DateTime.now();
+      await _recordHistory(RelayResult(ok: true, text: text, ms: 0, len: text.length, path: 'confirm'));
+      phase = Phase.delivered;
+      error = null;
+    } catch (e) {
+      phase = Phase.failed;
+      error = '发送失败：$e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  void discardPending() {
+    if (phase != Phase.review) return;
+    pendingText = '';
+    pendingRaw = null;
+    pendingMode = null;
+    phase = connected ? Phase.connected : Phase.disconnected;
+    notice = '已取消本次输入';
+    notifyListeners();
+  }
+
+  /// Re-send a stored history entry to the Mac cursor.
+  Future<void> reinjectHistory(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    if (!connected) {
+      error = '还没连上 Mac';
+      notifyListeners();
+      return;
+    }
+    try {
+      await client.injectText(trimmed);
+      recentText = trimmed;
+      recentAt = DateTime.now();
+      await _recordHistory(RelayResult(ok: true, text: trimmed, ms: 0, len: trimmed.length, path: 'confirm'));
+      phase = Phase.delivered;
+      notice = '已重新输入到 Mac';
+      error = null;
+    } catch (e) {
+      phase = Phase.failed;
+      error = '重新输入失败：$e';
+    }
+    notifyListeners();
+  }
+
+  Future<void> setTextMode(String mode) async {
+    textMode = mode;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('textMode', mode);
+    notifyListeners();
+  }
+
+  Future<void> setConfirmMode(bool enabled) async {
+    confirmMode = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('confirmMode', enabled);
+    notifyListeners();
+  }
+
+  Future<void> setLivePreview(bool enabled) async {
+    livePreview = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('livePreview', enabled);
+    notifyListeners();
+  }
+
+  Future<void> setTranslateLang(String lang) async {
+    translateLang = lang.trim().isEmpty ? 'English' : lang.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('translateLang', translateLang);
+    notifyListeners();
+  }
+
+  Future<void> addQuickPhrase(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || quickPhrases.contains(trimmed)) return;
+    quickPhrases.add(trimmed);
+    await _persistQuickPhrases();
+  }
+
+  Future<void> removeQuickPhrase(String text) async {
+    quickPhrases.remove(text);
+    await _persistQuickPhrases();
+  }
+
+  Future<void> _persistQuickPhrases() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('quickPhrases', jsonEncode(quickPhrases));
+    notifyListeners();
+  }
+
+  /// Inject a preset phrase at the Mac cursor (quick phrases).
+  Future<void> sendQuickPhrase(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    if (!connected) {
+      error = '还没连上 Mac';
+      notifyListeners();
+      return;
+    }
+    if (busy) return;
+    busy = true;
+    notifyListeners();
+    try {
+      await client.injectText(trimmed);
+      recentText = trimmed;
+      recentAt = DateTime.now();
+      phase = Phase.delivered;
+      notice = '已发送短语';
+      error = null;
+    } catch (e) {
+      phase = Phase.failed;
+      error = '发送短语失败：$e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Cross-device clipboard: put phone clipboard text on the Mac pasteboard.
+  Future<bool> sendClipboardToMac(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    if (!connected) {
+      error = '还没连上 Mac';
+      notifyListeners();
+      return false;
+    }
+    try {
+      final ack = await client.sendCommand(0x11, args: <String, dynamic>{'text': trimmed});
+      final ok = ack['ok'] == true;
+      if (!ok) error = '写入失败：${ack['code'] ?? '未知错误'}';
+      return ok;
+    } catch (e) {
+      error = '写入失败：$e';
+      return false;
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// Cross-device clipboard: fetch the Mac pasteboard text.
+  Future<String?> fetchMacClipboard() async {
+    if (!connected) {
+      error = '还没连上 Mac';
+      notifyListeners();
+      return null;
+    }
+    try {
+      final ack = await client.sendCommand(0x12);
+      if (ack['ok'] == true) {
+        return ack['detail'] as String?;
+      }
+      error = ack['code'] == 'clipboard_empty' ? 'Mac 剪贴板是空的' : '读取失败：${ack['code'] ?? ''}';
+      return null;
+    } catch (e) {
+      error = '读取失败：$e';
+      return null;
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  Future<void> setSaveHistory(bool enabled) async {
+    saveHistory = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('saveHistory', enabled);
+    notifyListeners();
+  }
+
+  Future<void> pruneHistory({int days = 30}) async {
+    final cutoff = DateTime.now().subtract(Duration(days: days));
+    history = history.where((entry) => entry.at.isAfter(cutoff)).toList();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('history', HistoryEntry.encodeList(history));
     notifyListeners();
@@ -497,6 +868,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         return '密码框不支持语音输入';
       case 'direct_injection_failed':
         return '这个输入框不支持直接写入，文字已保留';
+      case 'focus_changed':
+        return '输入过程中 Mac 前台窗口变了，请重新按一次';
+      case 'ai_not_configured':
+        return 'AI 未配置，已按原文输入';
+      case 'command_not_recognized':
+        return '没听清命令，请再说一次（例如「切换到 VS Code」）';
+      case 'app_not_found':
+        return '没找到这个 App，请先打开或换个别名';
       case 'asr_not_ready':
         return 'Mac 端识别引擎还没准备好';
       case 'empty_audio':

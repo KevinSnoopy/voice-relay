@@ -35,19 +35,31 @@ public struct StreamStartMessage: Codable, Equatable {
     public var ch: Int
     /// "pcm16" or "opus"
     public var codec: String
+    /// Ask the Mac for live partial transcripts while the stream is open.
+    public var partial: Bool?
 
-    public init(sr: Int = 16000, ch: Int = 1, codec: String = "pcm16") {
+    public init(sr: Int = 16000, ch: Int = 1, codec: String = "pcm16", partial: Bool? = nil) {
         self.sr = sr
         self.ch = ch
         self.codec = codec
+        self.partial = partial
     }
 }
 
 public struct StreamStopMessage: Codable, Equatable {
     public var n: Int
+    /// Text processing mode: raw / punctuation / polish / work / programmer / translate.
+    public var mode: String?
+    /// Translation target language (translate mode only).
+    public var lang: String?
+    /// false = do not inject; send the text back so the phone can confirm/edit first.
+    public var inject: Bool?
 
-    public init(n: Int) {
+    public init(n: Int, mode: String? = nil, lang: String? = nil, inject: Bool? = nil) {
         self.n = n
+        self.mode = mode
+        self.lang = lang
+        self.inject = inject
     }
 }
 
@@ -60,10 +72,21 @@ public struct ResultMessage: Codable, Equatable {
     public var path: String?
     public var asrMs: Int?
     public var injectMs: Int?
+    /// Original ASR text before processing; set when a text mode was applied.
+    public var raw: String?
+    /// Applied text mode.
+    public var mode: String?
 }
 
 public struct LevelMessage: Codable, Equatable {
     public var level: Int
+    /// Live partial transcript (only when the client asked for previews).
+    public var partial: String?
+
+    public init(level: Int, partial: String? = nil) {
+        self.level = level
+        self.partial = partial
+    }
 }
 
 public struct CommandAckMessage: Codable, Equatable {
@@ -118,6 +141,12 @@ public enum CommandSubtype: UInt8, CaseIterable {
     case nextWindow = 0x0D
     case activateFocus = 0x0E
     case shiftReturn = 0x0F
+    /// Inject an exact string (confirm mode: phone reviewed/edited before sending).
+    case injectText = 0x10
+    /// Cross-device clipboard: phone → Mac pasteboard.
+    case clipboardSetText = 0x11
+    /// Cross-device clipboard: Mac pasteboard → phone (returned in CMD_ACK.detail).
+    case clipboardGetText = 0x12
 
     public var updatesFrontApp: Bool {
         switch self {

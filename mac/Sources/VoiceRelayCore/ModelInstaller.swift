@@ -1,5 +1,21 @@
 import Foundation
 
+public enum ModelIntegrity {
+    /// Rejects archives that unpacked into an incomplete or tiny model.
+    public static func validate(
+        directory: URL,
+        minModelBytes: Int = 20_000_000,
+        minTokenBytes: Int = 100
+    ) -> Bool {
+        let fm = FileManager.default
+        guard let modelSize = (try? fm.attributesOfItem(atPath: directory.appendingPathComponent("model.int8.onnx").path)[.size]) as? NSNumber,
+              let tokenSize = (try? fm.attributesOfItem(atPath: directory.appendingPathComponent("tokens.txt").path)[.size]) as? NSNumber else {
+            return false
+        }
+        return modelSize.intValue >= minModelBytes && tokenSize.intValue >= minTokenBytes
+    }
+}
+
 public enum ModelInstallError: LocalizedError {
     case httpStatus(Int)
     case downloadMissing
@@ -146,6 +162,15 @@ public final class ModelInstaller: NSObject, URLSessionDownloadDelegate, @unchec
         let models = ASRModelLocator.modelsDirectory
         try fileManager.createDirectory(at: models, withIntermediateDirectories: true)
 
+        // Keep the current install aside so the user can roll back if the new
+        // model fails to load or recognizes worse.
+        let target = models.appendingPathComponent(modelFolderName, isDirectory: true)
+        if fileManager.fileExists(atPath: target.path) {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let backup = models.appendingPathComponent("\(modelFolderName).previous-\(stamp)", isDirectory: true)
+            try? fileManager.moveItem(at: target, to: backup)
+        }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
         process.arguments = ["-xjf", archive.path, "-C", models.path]
@@ -162,9 +187,25 @@ public final class ModelInstaller: NSObject, URLSessionDownloadDelegate, @unchec
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "tar 退出码 \(process.terminationStatus)"
             throw ModelInstallError.extract(message)
         }
-        guard let directory = ASRModelLocator.senseVoiceDirectory() else {
+        guard fileManager.fileExists(atPath: target.path),
+              ModelIntegrity.validate(directory: target) else {
+            try? fileManager.removeItem(at: target)
             throw ModelInstallError.verify
         }
-        return directory
+        pruneOldRollbacks(keeping: target, in: models)
+        ASRModelLocator.setActiveModel(name: nil)
+        return target
+    }
+
+    /// Keep only the most recent rollback copy so disk usage stays bounded.
+    private static func pruneOldRollbacks(keeping target: URL, in models: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: models, includingPropertiesForKeys: nil) else { return }
+        let rollbacks = entries
+            .filter { $0.lastPathComponent.contains(".previous-") }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+        for old in rollbacks.dropFirst() {
+            try? fm.removeItem(at: old)
+        }
     }
 }

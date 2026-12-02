@@ -96,29 +96,60 @@ public final class RelayServer {
     private let log: RelayLog
     private let queue = DispatchQueue(label: "com.voicerelay.server")
     private let asrQueue = DispatchQueue(label: "com.voicerelay.asr", qos: .userInitiated)
-    private let injector: TextInjector
+    private let injectQueue = DispatchQueue(label: "com.voicerelay.inject", qos: .userInitiated)
+    private let injector: TextInjecting
     private let controller: AppController
     private let virtualSink = VirtualMicSink()
     private var activeBackend: String
+    private let textConfigLock = NSLock()
+    private var textConfig: TextProcessingConfig
 
     private var listener: NWListener?
     private var clients: [ObjectIdentifier: Client] = [:]
     private var started = false
     private var stateTimer: DispatchSourceTimer?
 
-    public init(settings: AppSettings, asr: ASREngine, pairing: PairingStore, log: RelayLog = .shared) {
+    public init(
+        settings: AppSettings,
+        asr: ASREngine,
+        pairing: PairingStore,
+        log: RelayLog = .shared,
+        injector: TextInjecting? = nil
+    ) {
         self.settings = settings
         self.asr = asr
         self.pairing = pairing
         self.log = log
         self.controller = AppController(settings: settings)
-        self.injector = TextInjector(allowPasteFallback: settings.allowPasteInjection)
+        self.injector = injector ?? TextInjector(allowPasteFallback: settings.allowPasteInjection)
+        self.textConfig = TextProcessingConfig(
+            baseURL: settings.aiBaseURL,
+            model: settings.aiModel,
+            apiKey: Keychain.load(account: Keychain.aiProviderAccount).flatMap { String(data: $0, encoding: .utf8) } ?? "",
+            targetLanguage: settings.aiTargetLanguage,
+            sceneOverrides: settings.sceneOverrides
+        )
         let device = VirtualMicSink.findPreferredDevice()
         self.activeBackend = (settings.backend == "B" && device == nil) ? "A" : settings.backend
         self.snapshot.backend = activeBackend
         self.snapshot.model = asr.modelLabel
         self.snapshot.port = settings.port
         self.snapshot.virtualDevice = device?.name
+    }
+
+    /// Applies AI provider settings changed from the menu bar UI. The API key
+    /// itself lives in the Keychain, never in UserDefaults.
+    public func configureTextProcessing(_ config: TextProcessingConfig) {
+        textConfigLock.lock()
+        textConfig = config
+        textConfigLock.unlock()
+        log.event("text_processing_configured", ["base": config.baseURL, "model": config.model, "configured": config.isConfigured])
+    }
+
+    private var currentTextConfig: TextProcessingConfig {
+        textConfigLock.lock()
+        defer { textConfigLock.unlock() }
+        return textConfig
     }
 
     /// UI-driven backend switch. Returns false when B is requested without a virtual device.
@@ -276,7 +307,7 @@ public final class RelayServer {
                 } catch {
                     self.log.event("protocol_error", ["error": String(describing: error)])
                     self.sendError(client, code: ErrorCode.protocolMismatch, message: "协议错误")
-                    self.close(client)
+                    self.flushClose(client)
                     return
                 }
             }
@@ -308,6 +339,14 @@ public final class RelayServer {
         drop(client)
     }
 
+    /// Sends ERROR frames are queued; give the transport a moment to flush
+    /// before tearing the connection down, otherwise clients see a bare EOF.
+    private func flushClose(_ client: Client, delay: TimeInterval = 0.25) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.close(client)
+        }
+    }
+
     // MARK: - Frame dispatch
 
     private func handle(_ frame: Frame, from client: Client) {
@@ -334,12 +373,12 @@ public final class RelayServer {
     private func handleHello(_ frame: Frame, _ client: Client) {
         guard let hello = try? JSONMessage.decode(HelloMessage.self, from: frame.payload) else {
             sendError(client, code: ErrorCode.protocolMismatch, message: "无法解析 HELLO")
-            close(client)
+            flushClose(client)
             return
         }
         guard hello.v == 1 else {
             sendError(client, code: ErrorCode.protocolMismatch, message: "协议版本不兼容")
-            close(client)
+            flushClose(client)
             return
         }
         client.hello = hello
@@ -360,20 +399,20 @@ public final class RelayServer {
     private func handleAuth(_ frame: Frame, _ client: Client) {
         guard let hello = client.hello, !client.challenge.isEmpty else {
             sendError(client, code: ErrorCode.authFailed, message: "缺少 HELLO")
-            close(client)
+            flushClose(client)
             return
         }
         let mac = frame.payload
         guard mac.count == 32 else {
             sendError(client, code: ErrorCode.authFailed, message: "认证失败")
-            close(client)
+            flushClose(client)
             return
         }
         let ok = pairing.verify(deviceMid: hello.mid, challenge: client.challenge, mac: mac)
         guard ok else {
             log.event("auth_failed", ["mid": hello.mid])
             sendError(client, code: ErrorCode.authFailed, message: "配对码不正确")
-            close(client)
+            flushClose(client)
             return
         }
         client.authed = true
@@ -418,6 +457,7 @@ public final class RelayServer {
             }
         }
         let stream = StreamState(codec: start.codec, backend: backend)
+        stream.partialEnabled = start.partial ?? false
         if start.codec == "opus" {
             do {
                 stream.opusDecoder = try OpusStreamDecoder()
@@ -495,6 +535,33 @@ public final class RelayServer {
                 publish()
             }
         }
+        maybeSendPartial(stream: stream, client: client)
+    }
+
+    /// Live preview: periodically re-decode the accumulated audio and push the
+    /// partial transcript in a LEVEL message. Throttled so it never competes
+    /// with the final STREAM_STOP transcription for long.
+    private func maybeSendPartial(stream: StreamState, client: Client) {
+        guard stream.partialEnabled, stream.backend == "A" else { return }
+        guard !stream.partialInFlight, asr.state == .ready else { return }
+        let total = stream.samples.count
+        guard total >= 16000 / 2, total - stream.partialCoveredSamples >= 16000 / 2 else { return }
+        guard Date().timeIntervalSince(stream.lastPartialAt) >= 1.0 else { return }
+        stream.partialInFlight = true
+        stream.lastPartialAt = Date()
+        stream.partialCoveredSamples = total
+        // Keep the preview window bounded so long takes stay responsive.
+        let snapshot = Array(stream.samples.suffix(16000 * 20))
+        asrQueue.async { [weak self, weak client] in
+            guard let self, let client else { return }
+            defer { stream.partialInFlight = false }
+            guard client.stream === stream, stream.partialEnabled else { return }
+            guard let result = try? self.asr.transcribe(snapshot, sampleRate: 16000) else { return }
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text != stream.lastPartial else { return }
+            stream.lastPartial = text
+            self.sendJSON(LevelMessage(level: self.snapshot.level, partial: text), type: .level, to: client)
+        }
     }
 
     private func handleStreamStop(_ frame: Frame, _ client: Client) {
@@ -554,6 +621,11 @@ public final class RelayServer {
             return
         }
 
+        let mode = TextMode(rawValue: stopMessage?.mode ?? "raw") ?? .raw
+        let shouldInject = stopMessage?.inject ?? true
+        let targetLanguage = stopMessage?.lang
+        let config = currentTextConfig
+
         asrQueue.async { [weak self, weak client] in
             guard let self, let client else { return }
             do {
@@ -563,7 +635,33 @@ public final class RelayServer {
                     "audio_ms": Int(recognition.audioSeconds * 1000),
                     "text_len": recognition.text.count,
                 ])
-                self.deliver(text: recognition.text, asrMs: recognition.asrMs, started: started, client: client)
+                if mode == .command {
+                    self.handleVoiceCommand(recognition.text, asrMs: recognition.asrMs, started: started, client: client)
+                    return
+                }
+                let processed = TextPipeline.process(
+                    recognition.text,
+                    mode: mode,
+                    targetLanguage: targetLanguage,
+                    config: config,
+                    frontBundleId: self.controller.frontApp()?.bundleId
+                )
+                if processed.mode != .raw {
+                    self.log.event("text_processed", [
+                        "mode": processed.mode.rawValue,
+                        "applied": processed.applied,
+                        "reason": processed.reason ?? "-",
+                    ])
+                }
+                self.deliver(
+                    text: processed.text,
+                    raw: recognition.text,
+                    mode: processed.mode,
+                    asrMs: recognition.asrMs,
+                    started: started,
+                    client: client,
+                    inject: shouldInject
+                )
             } catch {
                 self.log.event("asr_error", ["error": String(describing: error)])
                 self.sendError(client, code: ErrorCode.asrNotReady, message: "识别失败")
@@ -572,59 +670,142 @@ public final class RelayServer {
         }
     }
 
-    private func deliver(text: String, asrMs: Int, started: Date, client: Client) {
+    private func handleVoiceCommand(_ raw: String, asrMs: Int, started: Date, client: Client) {
+        guard let command = VoiceCommandMatcher.match(raw) else {
+            let total = elapsedMs(since: started)
+            log.event("voice_command_unmatched", ["text_len": raw.count])
+            sendResult(
+                client,
+                text: raw,
+                ok: false,
+                reason: "command_not_recognized",
+                totalMs: total,
+                asrMs: asrMs,
+                injectMs: 0,
+                path: "command",
+                raw: raw,
+                mode: TextMode.command.rawValue
+            )
+            return
+        }
+        let result: CommandResult
+        switch command {
+        case .switchApp(let query): result = controller.switchApp(matching: query)
+        case .nextApp: result = controller.switchToAdjacentApp(backwards: false)
+        case .previousApp: result = controller.switchToAdjacentApp(backwards: true)
+        case .nextWindow: result = controller.switchToNextWindow()
+        case .activateFocus: result = controller.activateInputCursor()
+        case .undo: result = controller.undo()
+        case .returnKey: result = controller.pressReturn()
+        case .backspace(let count): result = controller.backspace(count: count)
+        case .selectAll: result = controller.selectAll()
+        }
+        let total = elapsedMs(since: started)
+        let detail = result.ok ? (result.detail ?? "已执行") : "命令未执行：\(result.code)"
+        if result.ok, command.changesFocus {
+            NotificationCenter.default.post(name: .voiceRelayFocusDidChange, object: nil)
+        }
+        log.event("voice_command", ["ok": result.ok, "code": result.code, "total_ms": total])
+        sendResult(
+            client,
+            text: detail,
+            ok: result.ok,
+            reason: result.ok ? nil : result.code,
+            totalMs: total,
+            asrMs: asrMs,
+            injectMs: 0,
+            path: "command",
+            raw: raw,
+            mode: TextMode.command.rawValue
+        )
+        if result.ok {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.delegate?.relayServer(self, didControlFeedback: result)
+            }
+        }
+    }
+
+    private func deliver(text: String, raw: String?, mode: TextMode, asrMs: Int, started: Date, client: Client, inject: Bool) {
         guard !text.isEmpty else {
             sendResult(client, text: "", ok: false, reason: "empty_text", totalMs: elapsedMs(since: started), asrMs: asrMs, injectMs: 0, path: nil)
             return
         }
-        DispatchQueue.main.async { [weak self, weak client] in
+        if !inject {
+            // Confirm mode: the phone shows the text first and sends an explicit
+            // injectText command after the user approves it.
+            let total = elapsedMs(since: started)
+            log.event("deliver_confirm", ["total_ms": total, "text_len": text.count, "mode": mode.rawValue])
+            sendResult(
+                client,
+                text: text,
+                ok: true,
+                reason: nil,
+                totalMs: total,
+                asrMs: asrMs,
+                injectMs: 0,
+                path: "confirm",
+                raw: raw == text ? nil : raw,
+                mode: mode == .raw ? nil : mode.rawValue
+            )
+            return
+        }
+        // Never block the main thread on AX readback; injection can take up to ~2 s.
+        injectQueue.async { [weak self, weak client] in
             guard let self, let client else { return }
             let injectStarted = Date()
             let outcome = self.injector.inject(text)
             let injectMs = self.elapsedMs(since: injectStarted)
-            let front = self.controller.frontApp()
-            let total = self.elapsedMs(since: started)
-            if !outcome.ok {
-                let code: Int
-                switch outcome.reason {
-                case "secure_input": code = ErrorCode.secureInput
-                case "no_accessibility", "no_focus": code = ErrorCode.noFocus
-                default: code = ErrorCode.unsupportedTarget
+            DispatchQueue.main.async { [weak self, weak client] in
+                guard let self, let client else { return }
+                let front = self.controller.frontApp()
+                let total = self.elapsedMs(since: started)
+                if !outcome.ok {
+                    let code: Int
+                    switch outcome.reason {
+                    case "secure_input": code = ErrorCode.secureInput
+                    case "no_accessibility", "no_focus": code = ErrorCode.noFocus
+                    default: code = ErrorCode.unsupportedTarget
+                    }
+                    self.sendError(client, code: code, message: outcome.reason ?? "注入失败")
                 }
-                self.sendError(client, code: code, message: outcome.reason ?? "注入失败")
+                if outcome.ok { self.lastText = text }
+                self.sendResult(
+                    client,
+                    text: text,
+                    ok: outcome.ok,
+                    reason: outcome.reason,
+                    totalMs: total,
+                    asrMs: asrMs,
+                    injectMs: injectMs,
+                    path: outcome.path.rawValue,
+                    raw: raw == text ? nil : raw,
+                    mode: mode == .raw ? nil : mode.rawValue
+                )
+                self.log.event("inject_done", [
+                    "ok": outcome.ok,
+                    "path": outcome.path.rawValue,
+                    "inject_ms": injectMs,
+                    "total_ms": total,
+                    "front_app": front?.bundleId ?? "-",
+                    "text_len": text.count,
+                    "verified": outcome.verified,
+                    "focus_stable": outcome.focusStable,
+                ])
+                let delivered = DeliveredText(
+                    text: text,
+                    ok: outcome.ok,
+                    path: outcome.path.rawValue,
+                    reason: outcome.reason,
+                    appName: front?.name ?? "未知",
+                    bundleId: front?.bundleId ?? "",
+                    totalMs: total,
+                    asrMs: asrMs,
+                    injectMs: injectMs,
+                    charCount: text.count
+                )
+                self.delegate?.relayServer(self, didDeliver: delivered)
             }
-            if outcome.ok { self.lastText = text }
-            self.sendResult(
-                client,
-                text: text,
-                ok: outcome.ok,
-                reason: outcome.reason,
-                totalMs: total,
-                asrMs: asrMs,
-                injectMs: injectMs,
-                path: outcome.path.rawValue
-            )
-            self.log.event("inject_done", [
-                "ok": outcome.ok,
-                "path": outcome.path.rawValue,
-                "inject_ms": injectMs,
-                "total_ms": total,
-                "front_app": front?.bundleId ?? "-",
-                "text_len": text.count,
-            ])
-            let delivered = DeliveredText(
-                text: text,
-                ok: outcome.ok,
-                path: outcome.path.rawValue,
-                reason: outcome.reason,
-                appName: front?.name ?? "未知",
-                bundleId: front?.bundleId ?? "",
-                totalMs: total,
-                asrMs: asrMs,
-                injectMs: injectMs,
-                charCount: text.count
-            )
-            self.delegate?.relayServer(self, didDeliver: delivered)
         }
     }
 
@@ -711,6 +892,51 @@ public final class RelayServer {
             } else {
                 result = controller.copy(lastText)
             }
+        case .injectText:
+            let text = (args.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty {
+                result = CommandResult(ok: false, code: "empty_text")
+                break
+            }
+            let outcome = injectQueue.sync { injector.inject(text) }
+            if outcome.ok { lastText = text }
+            result = CommandResult(
+                ok: outcome.ok,
+                code: outcome.ok ? outcome.path.rawValue : (outcome.reason ?? "inject_failed"),
+                detail: outcome.ok ? "已输入到 Mac 当前光标" : nil
+            )
+            if outcome.ok {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let front = self.controller.frontApp()
+                    self.delegate?.relayServer(self, didDeliver: DeliveredText(
+                        text: text,
+                        ok: true,
+                        path: outcome.path.rawValue,
+                        reason: nil,
+                        appName: front?.name ?? "未知",
+                        bundleId: front?.bundleId ?? "",
+                        totalMs: 0,
+                        asrMs: 0,
+                        injectMs: 0,
+                        charCount: text.count
+                    ))
+                }
+            }
+            log.event("inject_text", ["ok": outcome.ok, "path": outcome.path.rawValue, "len": text.count])
+        case .clipboardSetText:
+            let text = args.text ?? ""
+            if text.isEmpty {
+                result = CommandResult(ok: false, code: "empty_text")
+            } else {
+                result = controller.copy(text)
+            }
+        case .clipboardGetText:
+            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                result = CommandResult(ok: true, code: "ok", detail: String(text.prefix(4000)))
+            } else {
+                result = CommandResult(ok: false, code: "clipboard_empty")
+            }
         case .selectAll:
             result = controller.selectAll()
         case .undo:
@@ -779,7 +1005,9 @@ public final class RelayServer {
         totalMs: Int,
         asrMs: Int,
         injectMs: Int,
-        path: String?
+        path: String?,
+        raw: String? = nil,
+        mode: String? = nil
     ) {
         let result = ResultMessage(
             ok: ok,
@@ -789,7 +1017,9 @@ public final class RelayServer {
             reason: reason,
             path: path,
             asrMs: asrMs,
-            injectMs: injectMs
+            injectMs: injectMs,
+            raw: raw,
+            mode: mode
         )
         sendJSON(result, type: .result, to: client)
     }
@@ -883,6 +1113,11 @@ private final class StreamState {
     var overflowNotified = false
     var levelTimer: DispatchSourceTimer?
     var receivedAudio = false
+    var partialEnabled = false
+    var partialInFlight = false
+    var lastPartialAt = Date.distantPast
+    var partialCoveredSamples = 0
+    var lastPartial = ""
 
     init(codec: String, backend: String = "A") {
         self.codec = codec
@@ -894,10 +1129,38 @@ public struct CommandArgs: Codable {
     public var bundleId: String?
     public var count: Int?
     public var backend: String?
+    public var text: String?
 
-    public init(bundleId: String? = nil, count: Int? = nil, backend: String? = nil) {
+    public init(bundleId: String? = nil, count: Int? = nil, backend: String? = nil, text: String? = nil) {
         self.bundleId = bundleId
         self.count = count
         self.backend = backend
+        self.text = text
+    }
+}
+
+public struct TextProcessingConfig: Equatable {
+    public var baseURL: String
+    public var model: String
+    public var apiKey: String
+    public var targetLanguage: String
+    public var sceneOverrides: [String: String]
+
+    public init(
+        baseURL: String = "",
+        model: String = "gpt-4o-mini",
+        apiKey: String = "",
+        targetLanguage: String = "English",
+        sceneOverrides: [String: String] = [:]
+    ) {
+        self.baseURL = baseURL
+        self.model = model
+        self.apiKey = apiKey
+        self.targetLanguage = targetLanguage
+        self.sceneOverrides = sceneOverrides
+    }
+
+    public var isConfigured: Bool {
+        !baseURL.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.isEmpty
     }
 }

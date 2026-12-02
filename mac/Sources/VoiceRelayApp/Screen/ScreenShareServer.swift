@@ -15,13 +15,22 @@ final class ScreenShareServer {
     private var clients: [ObjectIdentifier: ScreenClient] = [:]
     private var started = false
     private var focusObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var sessionObserver: NSObjectProtocol?
+    private let preferences: () -> ScreenSharePreferences
 
     var onActiveChange: ((Bool) -> Void)?
 
-    init(port: UInt16, pairing: PairingStore, log: RelayLog) {
+    init(
+        port: UInt16,
+        pairing: PairingStore,
+        log: RelayLog,
+        preferences: @escaping () -> ScreenSharePreferences = { ScreenSharePreferences() }
+    ) {
         self.port = port
         self.pairing = pairing
         self.log = log
+        self.preferences = preferences
         self.focusObserver = NotificationCenter.default.addObserver(
             forName: .voiceRelayFocusDidChange,
             object: nil,
@@ -29,10 +38,36 @@ final class ScreenShareServer {
         ) { [weak self] _ in
             self?.syncAllSessionsToFocus()
         }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        self.sleepObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stopAllSessions(reason: "system")
+        }
+        self.sessionObserver = workspaceCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stopAllSessions(reason: "system")
+        }
     }
 
     deinit {
         if let focusObserver { NotificationCenter.default.removeObserver(focusObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        if let sessionObserver { NSWorkspace.shared.notificationCenter.removeObserver(sessionObserver) }
+    }
+
+    private func stopAllSessions(reason: String) {
+        log.event("screen_stop_all", ["reason": reason])
+        for client in clients.values where client.session != nil {
+            client.session?.stop(reason: reason)
+            client.session = nil
+        }
+        onActiveChange?(false)
     }
 
     private func syncAllSessionsToFocus() {
@@ -197,6 +232,7 @@ final class ScreenShareServer {
             let follow = object["follow"] as? Bool ?? true
             let session = client.session ?? ScreenSession()
             client.session = session
+            session.preferences = preferences
             session.send = { [weak client] payload in client?.send(payload) }
             session.onActiveChange = { [weak self] active in
                 self?.onActiveChange?(active)
@@ -252,6 +288,12 @@ final class ScreenShareServer {
         case "follow":
             let enabled = object["enabled"] as? Bool ?? true
             client.session?.setFollow(enabled)
+        case "pause":
+            client.session?.setPaused(true)
+        case "resume":
+            client.session?.setPaused(false)
+        case "mouse":
+            client.session?.handleControl(object)
         case "stop":
             client.session?.stop()
             client.session = nil

@@ -65,22 +65,29 @@
 | `Transport/WiFi` | TCP 监听、Bonjour 广播、二维码邀请 | `NWListener`、`NWBrowser`、`NetService` |
 | `Transport/BLE` | 外设广播、notify 推流、背压 | `CBPeripheralManager` |
 | `AudioPipeline` | Opus 解码、48k→16k 重采样、分帧 | `AVAudioConverter`、`libopus` |
-| `ASREngine` | 流式/整段识别，输出 partial 与 final | sherpa-onnx C API |
-| `Injector` | 三级文本注入 | `AXUIElement`、`CGEvent`、`NSPasteboard` |
-| `Controller` | 切 App、切输入框、Secure Input 判定 | `NSWorkspace`、AX |
+| `ASREngine` | 整段识别（SenseVoice int8）；实时预览为可选的重识别，不改变识别模型 | sherpa-onnx C API |
+| `TextPipeline` | 可选后处理：智能标点（本地规则）、AI 润色/正式/程序员/翻译/智能场景；失败回落原文 | `AICompletionProvider`（OpenAI 兼容） |
+| `Injector` | 三级文本注入（事务 + 回读 + 前台一致性） | `AXUIElement`、`CGEvent`、`NSPasteboard` |
+| `Controller` | 切 App、切输入框、Secure Input 判定、语音命令执行 | `NSWorkspace`、AX |
 | `VirtualMicSink` | 写音频到虚拟声卡 | CoreAudio HAL 输出 |
 | `PermissionCenter` | 权限状态与引导 | `AXIsProcessTrusted`、`CBManager.authorization`、`IOHIDCheckAccess` |
-| `SessionStore` | 长期密钥、最近文本、设置 | Keychain / UserDefaults |
+| `ScreenSharing` | 窗口采集、WebRTC、跟随焦点、暂停/隐私/触控板 | `ScreenCaptureKit`、`RTCFramework` |
+| `SessionStore` | 长期密钥（Keychain）、配对码轮换、最近文本、设置 | Keychain / UserDefaults |
+| `ModelManager` | 模型下载、体积校验、上一版回滚 | `URLSession`、`tar` |
+| `Diagnostics` | JSONL 日志、导出 ZIP、更新检查 | `RelayLog`、`ditto`、GitHub API |
+| `vrmatrix` | 注入兼容性矩阵：只读诊断 + 显式单点注入 | AX、`TextInjector` |
 
 ### 手机端（Flutter）
 
 | 模块 | 职责 |
 |---|---|
-| `connection` | 发现、配对、重连、连接状态机 |
-| `transport` | TCP 客户端 / BLE central，统一 `Channel` 抽象 |
-| `audio` | 录音（16 kHz 单声道）、Opus 编码、发送队列 |
-| `commands` | 按键指令（切 App、焦点、回车、删除） |
-| `ui` | 语音页、控制面板、设置、引导 |
+| `connection` | 发现、配对、重连、连接状态机、多 Mac 档案 |
+| `transport` | TCP 客户端 / BLE central，统一 `RelayTransport` 抽象 |
+| `audio` | 录音（16 kHz 单声道）、Opus 编码（PCM16 兜底）、40 ms 分包 |
+| `state` | 会话阶段、输入模式、确认模式、快捷短语、历史、设备列表 |
+| `screen` | 屏幕预览/暂停/窗口/触控板/后台恢复（端口 +1 的信令通道） |
+| `commands` | 按键指令（切 App、焦点、回车、删除）、剪贴板、文本注入 |
+| `ui` | 语音页、确认卡、历史、设置、引导、屏幕预览 |
 
 ## 6. 关键数据流
 

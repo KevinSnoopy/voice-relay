@@ -26,6 +26,7 @@ let package = Package(
         .library(name: "VoiceRelayCore", targets: ["VoiceRelayCore"]),
         .executable(name: "voicerelayd", targets: ["voicerelayd"]),
         .executable(name: "vrphone", targets: ["vrphone"]),
+        .executable(name: "vrmatrix", targets: ["vrmatrix"]),
         .executable(name: "VoiceRelay", targets: ["VoiceRelayApp"]),
     ],
     targets: [
@@ -48,6 +49,7 @@ let package = Package(
         ),
         .executableTarget(name: "voicerelayd", dependencies: ["VoiceRelayCore"], path: "Sources/voicerelayd"),
         .executableTarget(name: "vrphone", dependencies: ["VoiceRelayCore"], path: "Sources/vrphone"),
+        .executableTarget(name: "vrmatrix", dependencies: ["VoiceRelayCore"], path: "Sources/vrmatrix"),
         .executableTarget(name: "VoiceRelayApp", dependencies: [.target(name: "VoiceRelayCore")] + webrtcDependency, path: "Sources/VoiceRelayApp"),
         webrtcTarget,
         .testTarget(name: "VoiceRelayCoreTests", dependencies: ["VoiceRelayCore"], path: "Tests/VoiceRelayCoreTests"),

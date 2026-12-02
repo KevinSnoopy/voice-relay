@@ -64,7 +64,8 @@ V1 选整段识别的理由：按住说话本来就是"松手出字"，整段模
   │     └─ 成功且回读一致 → 完成
   │
   └─ ③ 剪贴板 + ⌘V
-        └─ 保存原剪贴板 → 写入 → postToPid(⌘V) → 300 ms 后恢复
+        └─ 保存原剪贴板 → 记下 changeCount → 写入 → postToPid(⌘V)
+           → 回读确认 → 仅当 changeCount 未变时恢复（用户中途复制的新内容优先）
 ```
 
 ### 三级方案细节
@@ -79,8 +80,9 @@ V1 选整段识别的理由：按住说话本来就是"松手出字"，整段模
 
 - ①失败才降级到②，②失败才降级到③，不允许跳级。
 - ③ 必须保存并恢复剪贴板**全部类型**（`NSPasteboardItem` 逐个保存），恢复失败要写日志。
+- ③ 的恢复以写入时的 `changeCount` 为准：只有剪贴板仍是本次注入写入的内容才恢复；用户在这期间复制了新内容就保持用户的新内容，绝不覆盖。
 - 所有注入都用 `CGEvent.postToPid(frontmostPID)`，不要用全局 `post`，避免投到别的窗口。
-- 注入前记录前台 App 的 bundleId，注入后再确认一次，防止中途切换。
+- 注入前记录前台 App 的 bundleId，注入后再确认一次，防止中途切换；前台变了且未回读到文本时以 `focus_changed` 失败返回。
 
 ### 已知的坑
 
@@ -88,9 +90,13 @@ V1 选整段识别的理由：按住说话本来就是"松手出字"，整段模
 |---|---|---|
 | 长中文只进去前几个字 | ② 走输入法管道被吞 | 超过 12 字直接走③ |
 | 文本进去了但光标位置错 | 目标 App 异步处理 | 注入后等 120 ms 再回读 `kAXValueAttribute` 校验 |
-| 粘贴后剪贴板没恢复 | 目标 App 延迟读取剪贴板 | 恢复延迟从 300 ms 提到 800 ms，并做二次校验 |
+| 粘贴后剪贴板没恢复 | 目标 App 延迟读取剪贴板 | 回读确认后最多再等 350 ms 才恢复；恢复前比对 `changeCount`，用户已复制新内容则放弃恢复 |
 | 密码框被写入 | Secure Input 判定漏了 | 每次注入前查 `IsSecureEventInputEnabled()` |
 | 焦点在地址栏却写进网页 | AX 层级与实际焦点不一致 | 以 `kAXFocusedUIElement` 为准，不猜 |
+
+### Electron / Chromium 应用
+
+VS Code、Slack、Notion、飞书等 Electron 应用默认不暴露辅助功能树。注入器在找不到可编辑元素时，会对目标应用设置 `AXManualAccessibility=true`，随后轮询最多 2.5 s 等待树构建完成（VS Code 约需 1.2 s），再走 Unicode 路径；若仍无法设置焦点（Monaco 的隐藏输入框），会点击目标框中心一次再输入。实测：VS Code `path=unicode`、`verified=true`、174 ms；Chrome 同上 143 ms。
 
 ### Secure Input
 

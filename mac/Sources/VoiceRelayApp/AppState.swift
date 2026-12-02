@@ -50,6 +50,10 @@ final class ModelHolder: ASREngine {
     }
 }
 
+final class ScreenPreferencesBox {
+    var value = ScreenSharePreferences()
+}
+
 final class AppState: ObservableObject, RelayServerDelegate {
     static let shared = AppState()
 
@@ -64,6 +68,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
     @Published var modelInstalling = false
     @Published var modelInstallProgress: Double?
     @Published var modelInstallMessage: String?
+    @Published var modelCheckMessage: String?
     @Published var bleStatus = "未开启"
     @Published var hasReceivedAudio = false
     @Published var onboardingDeliveryOK = false
@@ -71,21 +76,34 @@ final class AppState: ObservableObject, RelayServerDelegate {
     @Published var pairingRevision = 0
     @Published var screenSharing = false
     @Published var screenWindowTitle = ""
+    @Published var aiKeyPresent = false
+    @Published var updateAvailable: String?
+    @Published var todayDeliveries = 0
 
     private(set) var server: RelayServer!
     private(set) var screenServer: ScreenShareServer?
     private let holder = ModelHolder()
     private let pairing: PairingStore
     private let ble: BLEBridge
+    private let screenPrefsBox: ScreenPreferencesBox
     private let overlay = LevelOverlayController()
     private let switchHUD = SwitchHudController()
     var onboardingWindow: OnboardingWindowController?
     private var permissionTimer: Timer?
     private var started = false
     private var installer: ModelInstaller?
+    private var terminateObserver: NSObjectProtocol?
 
     var pairingHost: String { server.localIPv4Address ?? "127.0.0.1" }
     var runningFromBuildDirectory: Bool { Bundle.main.bundlePath.contains("/build/") }
+
+    var aiStatusLabel: String {
+        guard aiKeyPresent, !settings.aiBaseURL.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return "未配置 · 原文输入"
+        }
+        let mode = TextMode(rawValue: settings.textMode) ?? .raw
+        return mode == .raw ? "已配置 · 默认原文" : "已配置 · \(mode.displayName)"
+    }
 
     private init() {
         var loaded = AppSettings.load()
@@ -94,17 +112,31 @@ final class AppState: ObservableObject, RelayServerDelegate {
         self.pairing = PairingStore()
         self.ble = BLEBridge(port: loaded.port)
         self.launchAtLogin = LaunchAtLogin.isEnabled
+        let prefsBox = ScreenPreferencesBox()
+        prefsBox.value = Self.screenPreferences(from: loaded)
+        self.screenPrefsBox = prefsBox
         let log = RelayLog.shared
         self.server = RelayServer(settings: loaded, asr: holder, pairing: pairing, log: log)
         server.delegate = self
         let screenPort = UInt16(min(65535, max(1024, loaded.port + 1)))
-        self.screenServer = ScreenShareServer(port: screenPort, pairing: pairing, log: log)
+        self.screenServer = ScreenShareServer(port: screenPort, pairing: pairing, log: log, preferences: { prefsBox.value })
         screenServer?.onActiveChange = { [weak self] active in
             DispatchQueue.main.async {
                 self?.screenSharing = active
             }
         }
         pairingCode = pairing.code
+        aiKeyPresent = Keychain.load(account: Keychain.aiProviderAccount) != nil
+        loadDeliveriesCounter()
+        installCrashLogging()
+        pairing.onCodeRotated = { [weak self] newCode in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pairingCode = newCode
+                self.pairingRevision += 1
+                RelayLog.shared.event("pairing_code_rotated", [:])
+            }
+        }
         ble.onStatus = { [weak self] status in
             DispatchQueue.main.async { self?.bleStatus = status.label }
         }
@@ -235,6 +267,18 @@ final class AppState: ObservableObject, RelayServerDelegate {
         }
     }
 
+    func verifyModel() {
+        guard let directory = ASRModelLocator.senseVoiceDirectory() else {
+            modelCheckMessage = "未找到已安装的模型"
+            return
+        }
+        if ModelIntegrity.validate(directory: directory) {
+            modelCheckMessage = "校验通过 · \(directory.lastPathComponent)"
+        } else {
+            modelCheckMessage = "校验失败：model.int8.onnx 过大或 tokens.txt 缺失"
+        }
+    }
+
     func loadModel() {
         modelLoading = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -286,6 +330,25 @@ final class AppState: ObservableObject, RelayServerDelegate {
         settings.save()
         UserDefaults.standard.set(settings.port, forKey: "VoiceRelayPort")
         if !settings.showOverlay { overlay.update(level: 0, visible: false) }
+        screenPrefsBox.value = Self.screenPreferences(from: settings)
+        server.configureTextProcessing(TextProcessingConfig(
+            baseURL: settings.aiBaseURL,
+            model: settings.aiModel,
+            apiKey: Keychain.load(account: Keychain.aiProviderAccount).flatMap { String(data: $0, encoding: .utf8) } ?? "",
+            targetLanguage: settings.aiTargetLanguage,
+            sceneOverrides: settings.sceneOverrides
+        ))
+    }
+
+    func setAIKey(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            Keychain.delete(account: Keychain.aiProviderAccount)
+        } else {
+            Keychain.save(Data(trimmed.utf8), account: Keychain.aiProviderAccount)
+        }
+        aiKeyPresent = !trimmed.isEmpty
+        saveSettings()
     }
 
     func openSettingsWindow() {
@@ -360,6 +423,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
             if result.isConfirmedDelivery {
                 self.lastError = nil
                 self.onboardingDeliveryOK = true
+                self.bumpDeliveriesCounter()
             }
             self.hasReceivedAudio = true
             self.overlay.update(level: 0, visible: false)
@@ -385,12 +449,154 @@ final class AppState: ObservableObject, RelayServerDelegate {
         }
     }
 
+    func exportDiagnostics() {
+        let directory = RelayLog.shared.directoryURL
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
+              !files.isEmpty else {
+            lastError = "还没有日志可以导出"
+            return
+        }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let zip = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop")
+            .appendingPathComponent("VoiceRelay-Diagnostics-\(stamp).zip")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.arguments = ["-c", "-k", directory.path, zip.path]
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            lastError = "导出失败：\(error)"
+            return
+        }
+        guard process.terminationStatus == 0 else {
+            lastError = "导出失败（ditto \(process.terminationStatus)）"
+            return
+        }
+        RelayLog.shared.event("diagnostics_exported", ["files": files.count])
+        NSWorkspace.shared.activateFileViewerSelecting([zip])
+    }
+
+    /// Asks GitHub for the latest release. Downloads are manual and signed by the
+/// maintainer; the app never self-replaces binaries.
+    func checkForUpdates() {
+        guard let url = URL(string: "https://api.github.com/repos/KevinSnoopy/voice-relay/releases/latest") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard let data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = json["tag_name"] as? String else {
+                    self.lastError = "检查更新失败：\(error?.localizedDescription ?? "网络不可用")"
+                    return
+                }
+                let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                if VersionCheck.isNewer(latest, than: current) {
+                    self.updateAvailable = latest
+                    self.switchHUD.show("发现新版本 \(latest)")
+                    if let html = json["html_url"] as? String, let releaseURL = URL(string: html) {
+                        NSWorkspace.shared.open(releaseURL)
+                    }
+                } else {
+                    self.updateAvailable = nil
+                    self.switchHUD.show("已是最新版本（\(current)）")
+                }
+            }
+        }.resume()
+    }
+
+    private static let deliveriesDayKey = "VoiceRelayDeliveriesDay"
+    private static let deliveriesCountKey = "VoiceRelayDeliveriesCount"
+
+    private static func dayString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    private func loadDeliveriesCounter() {
+        let today = Self.dayString(Date())
+        if UserDefaults.standard.string(forKey: Self.deliveriesDayKey) == today {
+            todayDeliveries = UserDefaults.standard.integer(forKey: Self.deliveriesCountKey)
+        } else {
+            UserDefaults.standard.set(today, forKey: Self.deliveriesDayKey)
+            UserDefaults.standard.set(0, forKey: Self.deliveriesCountKey)
+            todayDeliveries = 0
+        }
+    }
+
+    private func bumpDeliveriesCounter() {
+        let today = Self.dayString(Date())
+        if UserDefaults.standard.string(forKey: Self.deliveriesDayKey) != today {
+            UserDefaults.standard.set(today, forKey: Self.deliveriesDayKey)
+            todayDeliveries = 0
+        }
+        todayDeliveries += 1
+        UserDefaults.standard.set(todayDeliveries, forKey: Self.deliveriesCountKey)
+    }
+
+    /// Crash/launch/terminate breadcrumbs land in the same JSONL log that
+/// "导出诊断日志" packs, so a user can hand over a single ZIP.
+    private func installCrashLogging() {
+        NSSetUncaughtExceptionHandler { exception in
+            RelayLog.shared.event("uncaught_exception", [
+                "name": exception.name.rawValue,
+                "reason": exception.reason ?? "",
+            ])
+        }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            RelayLog.shared.event("app_terminate", [:])
+        }
+        RelayLog.shared.event("app_launch", [
+            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
+            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?",
+        ])
+    }
+
+    func clearDiagnostics() {
+        let fm = FileManager.default
+        let directory = RelayLog.shared.directoryURL
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            switchHUD.show("没有可清除的日志")
+            return
+        }
+        var removed = 0
+        for file in files where file.pathExtension == "log" {
+            if (try? fm.removeItem(at: file)) != nil { removed += 1 }
+        }
+        RelayLog.shared.event("diagnostics_cleared", ["files": removed])
+        switchHUD.show("已清除 \(removed) 个日志文件")
+    }
+
+    static func screenPreferences(from settings: AppSettings) -> ScreenSharePreferences {
+        ScreenSharePreferences(
+            autoStopSeconds: max(0, settings.screenShareAutoStopMinutes * 60),
+            blacklist: settings.screenShareBlacklist,
+            pauseOnSecureInput: settings.screenSharePauseOnSecureInput,
+            controlEnabled: settings.screenControlEnabled
+        )
+    }
+
     static func humanReason(_ raw: String) -> String {
         switch raw {
         case "no_accessibility": return "Mac 没拿到辅助功能权限；请在系统设置里授权后重试"
         case "no_focus": return "当前没有可输入的位置"
         case "secure_input": return "密码框不支持语音输入"
         case "direct_injection_failed": return "这个输入框不支持直接写入"
+        case "focus_changed": return "输入过程中前台窗口变了，请重试"
+        case "ai_not_configured": return "AI 未配置，已按原文输入"
+        case "command_not_recognized": return "没听清语音命令"
+        case "app_not_found": return "没找到这个 App"
         case "asr_not_ready": return "识别引擎还没准备好"
         case "empty_text", "empty_audio": return "没有识别到文字"
         case DeliveredText.imeUnconfirmedReason: return "已发送到输入法，上屏结果未确认"

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../screen/screen_client.dart';
+import 'tokens.dart';
 
 class ScreenViewerPage extends StatefulWidget {
   const ScreenViewerPage({
@@ -105,7 +106,7 @@ class _ScreenViewerPageState extends State<ScreenViewerPage> {
     _client.requestWindows();
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF111827),
+      backgroundColor: VRTokens.screenSurface,
       showDragHandle: true,
       builder: (context) {
         return AnimatedBuilder(
@@ -126,7 +127,7 @@ class _ScreenViewerPageState extends State<ScreenViewerPage> {
                     const SizedBox(height: 4),
                     const Text(
                       '手动选择后会暂停“跟随输入光标”，可在顶部重新打开。',
-                      style: TextStyle(color: Color(0xFF9CA3AF), fontSize: 11),
+                      style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 11),
                     ),
                     const SizedBox(height: 10),
                     if (windows.isEmpty)
@@ -139,7 +140,7 @@ class _ScreenViewerPageState extends State<ScreenViewerPage> {
                         child: ListView.separated(
                           shrinkWrap: true,
                           itemCount: windows.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFF1F2937)),
+                          separatorBuilder: (_, __) => const Divider(height: 1, color: VRTokens.screenBorder),
                           itemBuilder: (context, index) {
                             final window = windows[index];
                             final thumb = _client.thumbnails[window.id];
@@ -156,7 +157,7 @@ class _ScreenViewerPageState extends State<ScreenViewerPage> {
                                 '${window.app} · ${window.width}×${window.height}${window.current ? ' · 正在共享' : ''}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 11),
+                                style: const TextStyle(color: VRTokens.screenTextMuted, fontSize: 11),
                               ),
                               onTap: () {
                                 _client.switchWindow(window.id);
@@ -326,14 +327,14 @@ class _TopBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-                const Text('只看不控 · 屏幕共享', style: TextStyle(color: Color(0xFF9CA3AF), fontSize: 10)),
+                const Text('只看不控 · 屏幕共享', style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 10)),
               ],
             ),
           ),
           TextButton.icon(
             onPressed: onFollow,
-            icon: Icon(follow ? Icons.my_location_rounded : Icons.lock_outline_rounded, size: 16, color: follow ? const Color(0xFF34D399) : const Color(0xFF9CA3AF)),
-            label: Text(follow ? '跟随光标' : '已手动锁定', style: TextStyle(fontSize: 10, color: follow ? const Color(0xFF34D399) : const Color(0xFF9CA3AF))),
+            icon: Icon(follow ? Icons.my_location_rounded : Icons.lock_outline_rounded, size: 16, color: follow ? VRTokens.emerald : VRTokens.screenTextMuted),
+            label: Text(follow ? '跟随光标' : '已手动锁定', style: TextStyle(fontSize: 10, color: follow ? VRTokens.emerald : VRTokens.screenTextMuted)),
           ),
           IconButton(onPressed: onLandscape, icon: const Icon(Icons.screen_rotation_rounded, color: Colors.white, size: 19)),
         ],
@@ -357,11 +358,11 @@ class _BottomBar extends StatelessWidget {
       decoration: BoxDecoration(color: const Color(0xCC111827), borderRadius: BorderRadius.circular(14)),
       child: Row(
         children: [
-          Container(width: 7, height: 7, decoration: const BoxDecoration(color: Color(0xFF34D399), shape: BoxShape.circle)),
+          Container(width: 7, height: 7, decoration: const BoxDecoration(color: VRTokens.emerald, shape: BoxShape.circle)),
           const SizedBox(width: 7),
           Text(
             '${state?.fps ?? 30} fps · 1600×1000 · 局域网',
-            style: const TextStyle(color: Color(0xFFD1D5DB), fontSize: 10),
+            style: const TextStyle(color: VRTokens.screenTextBright, fontSize: 10),
           ),
           const Spacer(),
           TextButton.icon(
@@ -371,8 +372,8 @@ class _BottomBar extends StatelessWidget {
           ),
           TextButton.icon(
             onPressed: onStop,
-            icon: const Icon(Icons.stop_circle_outlined, size: 16, color: Color(0xFFF87171)),
-            label: const Text('停止', style: TextStyle(color: Color(0xFFF87171))),
+            icon: const Icon(Icons.stop_circle_outlined, size: 16, color: VRTokens.danger),
+            label: const Text('停止', style: TextStyle(color: VRTokens.danger)),
           ),
         ],
       ),
@@ -392,13 +393,13 @@ class _Thumb extends StatelessWidget {
       width: 72,
       height: 45,
       decoration: BoxDecoration(
-        color: const Color(0xFF1F2937),
+        color: VRTokens.screenBorder,
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: selected ? const Color(0xFF34D399) : const Color(0xFF374151)),
+        border: Border.all(color: selected ? VRTokens.emerald : VRTokens.screenRail),
       ),
       clipBehavior: Clip.antiAlias,
       child: data == null
-          ? const Icon(Icons.window_rounded, color: Color(0xFF6B7280), size: 20)
+          ? const Icon(Icons.window_rounded, color: VRTokens.screenTextSubtle, size: 20)
           : Image.memory(data!, fit: BoxFit.cover, gaplessPlayback: true),
     );
   }

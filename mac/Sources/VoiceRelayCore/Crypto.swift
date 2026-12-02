@@ -41,6 +41,11 @@ public enum RelayCrypto {
 public enum Keychain {
     private static let service = "com.voicerelay.pairing"
 
+    /// Account names used in the Keychain. Long-term device keys and the AI
+    /// provider key are secrets and must never live in UserDefaults or JSON files.
+    public static let pairedDeviceKeysAccount = "paired-device-keys"
+    public static let aiProviderAccount = "ai-provider-key"
+
     public static func save(_ data: Data, account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

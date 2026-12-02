@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "color": {
+    "brandPrimary": "#2563EB",
+    "brandPrimaryLight": "#3B82F6",
+    "background": "#F8FAFC",
+    "surface": "#FFFFFF",
+    "ink": "#0F172A",
+    "muted": "#64748B",
+    "border": "#E2E8F0",
+    "success": "#10B981",
+    "recording": "#F43F5E",
+    "warning": "#F59E0B",
+    "macAccent": "#0A6BFF",
+    "screenPanel": "#0B1220",
+    "screenSurface": "#111827",
+    "screenBorder": "#1F2937",
+    "screenRail": "#374151",
+    "screenTextMuted": "#9CA3AF",
+    "screenTextSubtle": "#6B7280",
+    "screenTextBright": "#D1D5DB",
+    "screenAccent": "#1F6FEB",
+    "danger": "#F87171",
+    "amber": "#FBBF24",
+    "emerald": "#34D399",
+    "recordDeep": "#E11D48",
+    "warningText": "#92400E",
+    "warningLabel": "#B45309",
+    "successText": "#047857",
+    "recordLight": "#FB7185"
+  },
+  "radius": {
+    "panel": 12,
+    "card": 14,
+    "sheet": 16,
+    "chip": 20
+  },
+  "spacing": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24
+  },
+  "typography": {
+    "title": 20,
+    "section": 13,
+    "body": 12,
+    "caption": 10
+  }
+}

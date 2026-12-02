@@ -102,6 +102,24 @@ S3 决定产品价值。S4 / S5 决定极端场景的可用性。
 
 全部通过后，才开始建工程（Flutter + Xcode）。
 
+## 注入兼容性矩阵（vrmatrix）
+
+| 项 | 内容 |
+|---|---|
+| 目标 | 明确每个常用 App 的注入路径、失败码与降级策略，而不是都走同一种注入 |
+| 只读诊断 | `cd mac && swift run vrmatrix`：列出前台/矩阵内 App 的 AX role、是否可编辑、是否网页输入框、候选输入元素数、Secure Input 状态 |
+| 机器可读 | `swift run vrmatrix --json`；`--all` 扫描所有常规 App（较慢）；`--enable-ax` 先请 Electron/Chromium 开启 AX 树（约 1.2 s/应用，Slack/飞书/VS Code 诊断必需） |
+| 单点真实注入 | `swift run vrmatrix --inject <bundleId> --text "测试值"`：先把目标置顶，再执行一次真实注入并回读校验；`--paste` 允许剪贴板兜底 |
+| 已实测 | TextEdit AX/165 ms、Chrome Unicode/143 ms、VS Code Unicode/174 ms、Xcode AX/203 ms（2026-11-30～12-02） |
+| 自动化子集 | `tools/acceptance/inject_matrix.sh`：隔离 Chrome（data: 页面）与 TextEdit（未运行时）自动跑并生成 `docs/verification/inject-matrix-*.md`；VS Code 默认标记 manual（全新 profile 需人工点击编辑器），`--with-vscode` 可尝试自动 |
+| 安全边界 | 默认**不输入任何文字**；真实注入只针对显式 bundleId。微信/飞书等请先打开不会发出去的草稿框 |
+| 路径预期 | 原生可编辑 → AX；网页可编辑 → Unicode；其余 → 粘贴兜底（需开启兼容模式）。密码框/终端（Secure Input）必须拒绝 |
+| 矩阵 | 微信、飞书、Slack、Chrome、Safari、VS Code、Xcode、Terminal（拒绝）、Notion、备忘录 |
+| 通过标准 | 每个 App 至少记录一次 `path` + `verified=true` + 无误投/截断；失败必须带明确 reason（`secure_input` / `no_focus` / `focus_changed` / `direct_injection_failed`） |
+| 产出 | 结论表 + App 版本号，补进 `docs/10` 的实测章节 |
+
+注意：辅助功能权限按“运行它的进程”判定。在终端里跑 vrmatrix 时用的是终端的 TCC 授权；以 `/Applications/VoiceRelay.app` 的实际表现作为最终结论。
+
 ## 明确不在验证范围内
 
 - UI 还原度（原型阶段不做）

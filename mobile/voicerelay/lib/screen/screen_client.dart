@@ -48,6 +48,8 @@ class ScreenState {
     this.title,
     this.app,
     this.error,
+    this.reason,
+    this.control = false,
   });
 
   final String state;
@@ -57,6 +59,11 @@ class ScreenState {
   final String? title;
   final String? app;
   final String? error;
+  final String? reason;
+  /// True when the Mac's "allow phone to control mouse" setting is on.
+  final bool control;
+
+  bool get paused => state == 'paused' || state == 'paused_secure';
 
   factory ScreenState.fromJson(Map<String, dynamic> json) => ScreenState(
         state: json['state'] as String? ?? 'unknown',
@@ -66,6 +73,8 @@ class ScreenState {
         title: json['title'] as String?,
         app: json['app'] as String?,
         error: json['message'] as String?,
+        reason: json['reason'] as String?,
+        control: json['control'] as bool? ?? false,
       );
 }
 
@@ -207,6 +216,22 @@ class ScreenClient extends ChangeNotifier {
 
   void setFollow(bool enabled) {
     _send(<String, dynamic>{'op': 'follow', 'enabled': enabled});
+  }
+
+  /// One-click privacy pause: the Mac mutes the track, the last frame stays.
+  void pause() {
+    _send(<String, dynamic>{'op': 'pause'});
+  }
+
+  void resume() {
+    _send(<String, dynamic>{'op': 'resume'});
+  }
+
+  /// Cross-device clipboard-like convenience: touchpad events for the Mac.
+  /// Only honored when the Mac setting "允许手机控制鼠标" is on and a live
+  /// screen session exists.
+  void mouse({required String type, double dx = 0, double dy = 0}) {
+    _send(<String, dynamic>{'op': 'mouse', 'type': type, 'dx': dx, 'dy': dy});
   }
 
   Future<void> stop() async {

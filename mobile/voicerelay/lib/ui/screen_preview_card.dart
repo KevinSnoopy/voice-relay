@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../screen/screen_client.dart';
 import 'theme.dart';
+import 'tokens.dart';
 
 /// Inline screen preview on the main page. It owns one ScreenClient/WebRTC
 /// renderer and keeps itself alive while the surrounding HomeScreen rebuilds.
@@ -30,18 +31,63 @@ class ScreenPreviewCard extends StatefulWidget {
 }
 
 class _ScreenPreviewCardState extends State<ScreenPreviewCard>
-    with AutomaticKeepAliveClientMixin<ScreenPreviewCard> {
+    with AutomaticKeepAliveClientMixin<ScreenPreviewCard>, WidgetsBindingObserver {
   ScreenClient? _client;
   RTCVideoRenderer? _renderer;
   final TransformationController _zoom = TransformationController();
   bool _busy = false;
   bool _active = false;
   String? _error;
+  int _autoRetries = 0;
 
   bool get _canStart => widget.enabled && widget.host.isNotEmpty;
 
   @override
   bool get wantKeepAlive => _active;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !_active) return;
+    // iOS/Android suspend sockets in the background; re-establish the screen
+    // session so the preview does not come back black.
+    final client = _client;
+    final needsRecovery = client == null ||
+        !client.connected ||
+        client.error != null ||
+        client.state?.state == 'stopped';
+    if (needsRecovery) {
+      unawaited(_restart());
+    }
+  }
+
+  Future<void> _restart() async {
+    if (_busy) return;
+    await _disposeSession();
+    if (!mounted) return;
+    setState(() {
+      _active = false;
+      _error = null;
+    });
+    await _start();
+  }
+
+  /// Network changes / ICE failures surface as client errors; retry twice with
+  /// a short backoff before leaving the manual restart button to the user.
+  void _scheduleAutoRetry() {
+    if (!_active || _autoRetries >= 2) return;
+    _autoRetries += 1;
+    final delay = Duration(seconds: 2 * _autoRetries);
+    Future<void>.delayed(delay, () {
+      if (!mounted || !_active || _busy) return;
+      unawaited(_restart());
+    });
+  }
 
   @override
   void didUpdateWidget(covariant ScreenPreviewCard oldWidget) {
@@ -63,6 +109,18 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
     }
     if (_client?.error != null && _client!.error != _error) {
       _error = _client!.error;
+      _scheduleAutoRetry();
+    }
+    final screenState = _client?.state?.state;
+    if (screenState == 'blocked_blacklist') {
+      _error = '当前 App 在屏幕共享屏蔽列表中，已保持上一帧';
+    } else if (screenState == 'stopped') {
+      final reason = _client?.state?.reason;
+      _error = reason == 'timeout' ? '共享已到时长上限，自动停止' : '共享已停止';
+    } else if (screenState == 'live' || screenState == 'paused' || screenState == 'paused_secure') {
+      if (_error == '共享已到时长上限，自动停止' || _error == '共享已停止') {
+        _error = null;
+      }
     }
     setState(() {});
   }
@@ -102,6 +160,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
       setState(() {
         _active = true;
         _busy = false;
+        _autoRetries = 0;
       });
     } catch (error) {
       await _disposeSession();
@@ -142,13 +201,23 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
     _zoom.value = Matrix4.identity();
   }
 
+  Future<void> _showTouchpad(ScreenClient client) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: VRTokens.screenSurface,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => _TouchpadSheet(client: client),
+    );
+  }
+
   Future<void> _showWindows() async {
     final client = _client;
     if (client == null) return;
     client.requestWindows();
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF111827),
+      backgroundColor: VRTokens.screenSurface,
       showDragHandle: true,
       builder: (context) {
         return AnimatedBuilder(
@@ -169,7 +238,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                     const SizedBox(height: 4),
                     const Text(
                       '手动选择后会暂停“跟随输入光标”，可在预览卡片里重新打开。',
-                      style: TextStyle(color: Color(0xFF9CA3AF), fontSize: 11),
+                      style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 11),
                     ),
                     const SizedBox(height: 10),
                     if (windows.isEmpty)
@@ -182,7 +251,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                         child: ListView.separated(
                           shrinkWrap: true,
                           itemCount: windows.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFF1F2937)),
+                          separatorBuilder: (_, __) => const Divider(height: 1, color: VRTokens.screenBorder),
                           itemBuilder: (context, index) {
                             final window = windows[index];
                             final thumb = client.thumbnails[window.id];
@@ -199,7 +268,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                                 '${window.app} · ${window.width}×${window.height}${window.current ? ' · 正在共享' : ''}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 11),
+                                style: const TextStyle(color: VRTokens.screenTextMuted, fontSize: 11),
                               ),
                               onTap: () {
                                 client.switchWindow(window.id);
@@ -221,6 +290,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_disposeSession());
     _zoom.dispose();
     super.dispose();
@@ -234,6 +304,8 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
     final stream = client?.remoteStream;
     final state = client?.state;
     final follow = state?.follow ?? true;
+    final paused = state?.paused ?? false;
+    final control = state?.control ?? false;
     final title = state?.title?.isNotEmpty == true
         ? state!.title!
         : (state?.app?.isNotEmpty == true ? state!.app! : widget.macName);
@@ -250,9 +322,9 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF0B1220),
+        color: VRTokens.screenPanel,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _active ? const Color(0xFF1F6FEB) : vrBorder),
+        border: Border.all(color: _active ? VRTokens.screenAccent : vrBorder),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -302,7 +374,20 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                     child: _Badge(
                       text: follow ? '跟随光标' : '已锁定',
                       icon: follow ? Icons.my_location_rounded : Icons.lock_outline_rounded,
-                      color: follow ? const Color(0xFF34D399) : const Color(0xFFFBBF24),
+                      color: follow ? VRTokens.emerald : VRTokens.amber,
+                    ),
+                  ),
+                if (_active && paused)
+                  Positioned(
+                    left: 10,
+                    right: 10,
+                    top: 44,
+                    child: Center(
+                      child: _Badge(
+                        text: state?.state == 'paused_secure' ? '检测到密码输入 · 画面已暂停' : '画面已暂停',
+                        icon: Icons.pause_circle_filled_rounded,
+                        color: VRTokens.amber,
+                      ),
                     ),
                   ),
                 if (_active && _error != null)
@@ -331,12 +416,12 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
             Container(
               height: 42,
               padding: const EdgeInsets.symmetric(horizontal: 6),
-              color: const Color(0xFF111827),
+              color: VRTokens.screenSurface,
               child: Row(
                 children: [
                   const Text(
                     '只看不控 · 双指放大',
-                    style: TextStyle(color: Color(0xFF9CA3AF), fontSize: 10),
+                    style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 10),
                   ),
                   const Spacer(),
                   IconButton(
@@ -345,9 +430,24 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                     icon: Icon(
                       follow ? Icons.my_location_rounded : Icons.lock_outline_rounded,
                       size: 18,
-                      color: follow ? const Color(0xFF34D399) : const Color(0xFF9CA3AF),
+                      color: follow ? VRTokens.emerald : VRTokens.screenTextMuted,
                     ),
                   ),
+                  IconButton(
+                    tooltip: paused ? '继续共享' : '暂停画面',
+                    onPressed: client == null ? null : () => paused ? client.resume() : client.pause(),
+                    icon: Icon(
+                      paused ? Icons.play_circle_outline_rounded : Icons.pause_circle_outline_rounded,
+                      size: 18,
+                      color: Colors.white,
+                    ),
+                  ),
+                  if (control)
+                    IconButton(
+                      tooltip: '触控板',
+                      onPressed: client == null ? null : () => _showTouchpad(client),
+                      icon: const Icon(Icons.touch_app_rounded, size: 18, color: Colors.white),
+                    ),
                   IconButton(
                     tooltip: '切换窗口',
                     onPressed: client == null ? null : _showWindows,
@@ -356,12 +456,99 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                   IconButton(
                     tooltip: '停止共享',
                     onPressed: _busy ? null : _stop,
-                    icon: const Icon(Icons.stop_circle_outlined, size: 18, color: Color(0xFFF87171)),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 18, color: VRTokens.danger),
                   ),
                 ],
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _TouchpadSheet extends StatefulWidget {
+  const _TouchpadSheet({required this.client});
+
+  final ScreenClient client;
+
+  @override
+  State<_TouchpadSheet> createState() => _TouchpadSheetState();
+}
+
+class _TouchpadSheetState extends State<_TouchpadSheet> {
+  Offset _lastDrag = Offset.zero;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '触控板',
+                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: '向上滚动',
+                  onPressed: () => widget.client.mouse(type: 'scroll', dy: -60),
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded, color: Colors.white70),
+                ),
+                IconButton(
+                  tooltip: '向下滚动',
+                  onPressed: () => widget.client.mouse(type: 'scroll', dy: 60),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white70),
+                ),
+              ],
+            ),
+            const Text(
+              '轻点 = 点击 · 滑动 = 移动光标 · 长按拖动 = 按住鼠标',
+              style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 11),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              height: 300,
+              decoration: BoxDecoration(
+                color: VRTokens.screenPanel,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: VRTokens.screenBorder),
+              ),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanUpdate: (details) => widget.client.mouse(
+                  type: 'move',
+                  dx: details.delta.dx * 1.6,
+                  dy: details.delta.dy * 1.6,
+                ),
+                onTap: () => widget.client.mouse(type: 'click'),
+                onLongPressStart: (_) {
+                  _lastDrag = Offset.zero;
+                  widget.client.mouse(type: 'down');
+                },
+                onLongPressMoveUpdate: (details) {
+                  final delta = details.offsetFromOrigin - _lastDrag;
+                  _lastDrag = details.offsetFromOrigin;
+                  widget.client.mouse(type: 'move', dx: delta.dx * 1.2, dy: delta.dy * 1.2);
+                },
+                onLongPressEnd: (_) => widget.client.mouse(type: 'up'),
+                child: const Center(
+                  child: Icon(Icons.touch_app_rounded, size: 34, color: Colors.white24),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '需要在 Mac 设置 › 语音 › 屏幕共享里开启「允许手机控制鼠标」。',
+              style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 10),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -499,13 +686,13 @@ class _Thumb extends StatelessWidget {
       width: 72,
       height: 45,
       decoration: BoxDecoration(
-        color: const Color(0xFF1F2937),
+        color: VRTokens.screenBorder,
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: selected ? const Color(0xFF34D399) : const Color(0xFF374151)),
+        border: Border.all(color: selected ? VRTokens.emerald : VRTokens.screenRail),
       ),
       clipBehavior: Clip.antiAlias,
       child: data == null
-          ? const Icon(Icons.window_rounded, color: Color(0xFF6B7280), size: 20)
+          ? const Icon(Icons.window_rounded, color: VRTokens.screenTextSubtle, size: 20)
           : Image.memory(data!, fit: BoxFit.cover, gaplessPlayback: true),
     );
   }

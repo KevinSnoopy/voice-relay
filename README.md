@@ -6,8 +6,8 @@
 
 VoiceRelay 由两部分组成：
 
-- **Mac 端**（SwiftUI 菜单栏 App）：接收音频、用 sherpa-onnx + SenseVoice 在本机识别、把文字写进当前光标处，还能切 App、切输入框、投屏幕。
-- **手机端**（Flutter）：按住说话、发按键、显示状态；支持 Bonjour 自动发现、二维码配对、BLE 兜底。
+- **Mac 端**（SwiftUI 菜单栏 App）：接收音频、用 sherpa-onnx + SenseVoice 在本机识别、可选 AI 文本处理、把文字写进当前光标处，还能切 App、切输入框、投屏幕。
+- **手机端**（Flutter）：按住说话、输入模式切换、确认后发送、历史重新输入、发按键、显示状态；支持 Bonjour 自动发现、二维码配对、BLE 兜底、Opus 编码（不可用时回落 PCM16）。
 
 > 这是一个**早期但真的能用**的版本：Mac 端协议、认证、本机识别、文字注入已跑通并有自动化测试；屏幕共享、BLE、iOS 真机仍在验收中。已知限制见[项目状态](#项目状态)。
 
@@ -43,7 +43,7 @@ VoiceRelay 由两部分组成：
 2. **连手机**：手机装 APK，和 Mac 连同一个 Wi-Fi；在 Mac 弹窗里扫码，或手动填 `IP:8787` + 6 位配对码。
 3. **按住说话**：在手机主屏按住按钮说话，松手后文字出现在 Mac 当前光标处。
 
-配对使用一次性确认码 + HKDF 派生长期密钥，密钥分别存在 macOS 钥匙串和手机 Keychain/Keystore；音频帧用应用层 HMAC 认证，不依赖蓝牙配对。
+配对使用一次性确认码 + HKDF 派生长期密钥：手机密钥在 Keychain/Keystore，Mac 密钥在 macOS 钥匙串；配对成功后配对码自动轮换，已配对设备不受影响。音频帧用应用层 HMAC 认证，不依赖蓝牙配对。
 
 ---
 
@@ -51,14 +51,20 @@ VoiceRelay 由两部分组成：
 
 | 能力 | 状态 |
 |---|---|
-| 协议 / HMAC 认证 / TCP / Bonjour | ✅ 15 个单元测试通过 |
+| 协议 / HMAC 认证 / TCP / Bonjour | ✅ 59 个单元测试通过（含 TCP 回环端到端：握手、音频、确认注入、错误配对拒绝） |
 | 本机识别（SenseVoice int8） | ✅ 5.3 s 音频推理约 280–310 ms，中文逐字正确 |
-| 文字注入（AX → Unicode → 粘贴） | ✅ 代码完成，以回读证据判定成功；完整注入矩阵待补 |
+| 文字注入（AX → Unicode → 粘贴） | ✅ 注入事务：校验前台 App 未变化 + 回读确认；粘贴恢复比对 changeCount，绝不覆盖用户新复制的内容；完整注入矩阵待补 |
+| AI 文本处理 | ✅ 代码：智能场景（按前台 App 自动选，可自定义映射）、智能标点（本地规则）、AI 润色、正式表达、程序员模式、翻译、总结要点、润色+翻译（两步链）；OpenAI 兼容端点，Key 存钥匙串，失败自动回落原文 |
+| Opus 音频 | ✅ 代码：手机 40 ms Opus 包（约 16–30 kbps），编码器不可用时自动回落 PCM16；Mac 两种都解码 |
+| 手机确认模式 / 历史 / 预览 | ✅ 代码：识别后先在手机上编辑确认再发送；历史支持一键重新输入；可选实时识别预览；快捷短语一键注入；语音命令模式（切换 App、撤销、删除 N 字等） |
+| 跨设备剪贴板 | ✅ 代码：手机剪贴板 ⇄ Mac 剪贴板，走已认证的局域网指令通道 |
+| 多 Mac / 多手机 | ✅ 代码：手机保存最近 10 台 Mac（一键切换/删除，默认最近使用）；Mac 同时接受多台手机并在设置里吊销 |
+| 模型管理 / 诊断 | ✅ 代码：下载后校验模型文件；更新保留上一版，可回滚；一键导出诊断日志（ZIP，无文本内容）；「检查更新」查询 GitHub Releases；`HELLO_ACK` 带协议版本，不兼容立即提示 |
 | 菜单栏 App（设置、权限、二维码、设备吊销） | ✅ 可用 |
-| 屏幕共享（只看不控，WebRTC） | 🧪 代码完成，采集/信令/缩略图已验证；手机端视频播放待真机验收 |
+| 屏幕共享（只看不控，WebRTC） | 🧪 代码完成，采集/信令/缩略图已验证；支持暂停、Secure Input 自动暂停、应用屏蔽、自动停止、锁屏停止；可选触控板控制（默认关闭）；手机后台自动恢复；真机验收待补 |
 | BLE 备用通道 | 🧪 代码完成，未做硬件验收 |
 | 后端 B（虚拟声卡 + 第三方输入法） | 🧪 代码完成，未做虚拟声卡验收 |
-| Android 手机端 | ✅ 协议/录音/发现/配对/主界面可用；APK 可安装 |
+| Android 手机端 | ✅ 协议/录音/发现/配对/主界面可用；已连接后底部 4 Tab（输入/历史/设备/设置）；APK 可安装；含快速设置磁贴、通知栏状态（前台服务保活，失败降级）、桌面小组件 |
 | iOS 手机端 | 🧪 源码完整，未做真机验收 |
 | Apple Silicon 原生构建 | ✅ arm64 DMG，Intel 任务不再走 Rosetta |
 
@@ -77,8 +83,9 @@ VoiceRelay 由两部分组成：
 ```
 ┌────────────── 手机 (Flutter) ──────────────┐      ┌────────────── Mac (SwiftUI) ──────────────┐
 │ 麦克风 16 kHz PCM ──┐                      │      │  TCP 8787 / BLE GATT                      │
-│ 按键 / 控制帧 ──────┼── 自定义帧 + HMAC ────┼─────▶│  ├─ 认证（一次性码 + HKDF 长期密钥）       │
-│ 状态 / 结果展示 ◀───┘                      │      │  ├─ sherpa-onnx + SenseVoice int8 识别     │
+│ Opus/PCM16 40 ms 帧 ─┼── 自定义帧 + HMAC ────┼─────▶│  ├─ 认证（一次性码 + HKDF 长期密钥）       │
+│ 按键 / 控制帧 ──────┤                      │      │  ├─ 识别 → 可选 AI 文本处理               │
+│ 状态 / 结果展示 ◀───┘                      │      │  ├─ sherpa-onnx + SenseVoice int8          │
 │ WebRTC 接收 ◀──────── 信令 8788 ───────────┼─────▶│  ├─ 注入：AX → Unicode → 粘贴（默认关）    │
 └───────────────────────────────────────────┘      │  └─ ScreenCaptureKit → WebRTC 推流         │
                                                    └───────────────────────────────────────────┘
@@ -105,8 +112,9 @@ git clone https://github.com/KevinSnoopy/voice-relay.git
 cd voice-relay/mac
 
 ./scripts/fetch-deps.sh          # 下载预编译 sherpa-onnx（x64 + arm64，约 46 MB）
-swift build                      # 或 swift test 跑 15 个单元测试
+swift build                      # 或 swift test 跑 59 个单元测试
 swift run voicerelayd --pairing-code 123456   # 无界面联调
+swift run vrmatrix               # 注入兼容性矩阵（只读诊断，不输入文字）
 
 ./scripts/install-app.sh         # 构建并安装到 /Applications
 ```
@@ -189,8 +197,11 @@ flutter test
 | [09-decisions.md](docs/09-decisions.md) | 决策记录 |
 | [10-implementation.md](docs/10-implementation.md) | 第一版实现、实测数据、与文档差异 |
 | [11-screen-sharing.md](docs/11-screen-sharing.md) | 屏幕共享设计 |
+| [12-requirements-status.md](docs/12-requirements-status.md) | 外部方案逐项落实与验收状态（代码完成 ≠ 已验收） |
 | [INSTALL.md](docs/INSTALL.md) | 安装与首次运行 |
 | [RELEASING.md](docs/RELEASING.md) | 打包、签名与发布流程 |
+| [shared/README.md](shared/README.md) | 手机/Mac 共用设计 Token 与漂移校验 |
+| [docs/verification/ACCEPTANCE-2026-12-02.md](docs/verification/ACCEPTANCE-2026-12-02.md) | 当日验收包：测试、产物哈希、注入矩阵与待验收项 |
 
 ---
 

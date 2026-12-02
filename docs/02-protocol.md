@@ -61,11 +61,11 @@
 | `0x2` | `HELLO_ACK` | Mac → 手机 | Mac 名称、当前后端、权限状态位 |
 | `0x3` | `AUTH` | 手机 → Mac | `HMAC(长期密钥, challenge)` |
 | `0x4` | `AUTH_OK` | Mac → 手机 | 会话 ID |
-| `0x5` | `STREAM_START` | 手机 → Mac | 采样率、通道数、编码格式 |
-| `0x6` | `AUDIO` | 手机 → Mac | `seq(2) + timestamp(4) + opus 数据` |
-| `0x7` | `STREAM_STOP` | 手机 → Mac | 总包数 |
+| `0x5` | `STREAM_START` | 手机 → Mac | 采样率、通道数、编码格式（`pcm16` / `opus`）、可选 `partial`（true = 请求实时预览） |
+| `0x6` | `AUDIO` | 手机 → Mac | `seq(2) + timestamp(4) + 一帧音频`（Opus 包或 PCM16，40 ms/帧） |
+| `0x7` | `STREAM_STOP` | 手机 → Mac | 总包数 + 可选 `mode`（文本处理模式）、`lang`（翻译目标语言）、`inject`（false = 只回文本、先不注入） |
 | `0x8` | `RESULT` | Mac → 手机 | 最终文本、耗时、是否成功 |
-| `0x9` | `LEVEL` | Mac → 手机 | 电平 0–100，50 ms 一次 |
+| `0x9` | `LEVEL` | Mac → 手机 | 电平 0–100，50 ms 一次；可选 `partial` 为实时临时识别文本（仅当 `STREAM_START.partial=true`，约 1 s 一次、取最近 20 s 音频） |
 | `0xA` | `CMD` | 手机 → Mac | 子类型 + 参数 |
 | `0xB` | `CMD_ACK` | Mac → 手机 | 子类型 + 结果码 |
 | `0xC` | `STATE` | Mac → 手机 | 前台 App、后端、权限摘要 |
@@ -91,13 +91,17 @@
 | `0x0D` | 当前 App 的下一个窗口（⌘`） | 无 |
 | `0x0E` | 激活当前 App 的输入光标 | 无 |
 | `0x0F` | Shift+Enter | 无 |
+| `0x10` | 输入指定文本（确认模式发送） | `text`（字符串） |
+| `0x11` | 手机剪贴板写入 Mac 剪贴板 | `text`（字符串） |
+| `0x12` | 读取 Mac 剪贴板 | 无；内容放 `CMD_ACK.detail`（最多 4000 字） |
 
 ## 6. 握手与认证
 
 首版不做证书体系，用"一次性码 + 长期密钥"：
 
-1. 首次连接：Mac 界面显示 6 位确认码（或二维码直接携带 `tok`）。
-2. 手机提交确认码，双方各自用 `HKDF(确认码, 随机数)` 派生出 32 字节长期密钥，存入 iOS Keychain / Android Keystore。
+1. 首次连接：Mac 界面显示 6 位确认码（或二维码直接携带 `tok`）。确认码首次配对成功后自动轮换（一次性），已配对设备的长期密钥不受影响。
+2. 手机提交确认码，双方各自用 `HKDF(确认码, 随机数)` 派生出 32 字节长期密钥；手机存入 iOS Keychain / Android Keystore，Mac 存入 macOS 钥匙串。
+3. `HELLO_ACK` 携带 `v`（协议版本）。手机发现 `v` 与自身不一致时直接中止并提示升级；未携带 `v` 的旧 Mac 按 v1 处理（向后兼容）。
 3. 之后每次连接：Mac 发 32 字节 `challenge`，手机回 `HMAC-SHA256(长期密钥, challenge)`。
 4. 所有 `CMD` / `AUDIO` 帧带单调递增计数器（放在 `AUDIO` 的 timestamp 与 `CMD` 的 payload 首 4 字节），Mac 拒绝计数器回退的帧。
 5. Mac 设置页提供"已配对设备"列表与"吊销"按钮。
@@ -145,6 +149,6 @@ BLE 与 Wi-Fi 都会积压，不处理会把整条链路堵死（参考 SayAll �
  │←─ RESULT(text, ms) ────────│
 ```
 
-超时约定：`STREAM_STOP` 后 5 秒没有 `RESULT`，手机显示"识别超时，可重试"。
+超时约定：`STREAM_STOP` 后 25 秒没有 `RESULT`，手机显示"识别超时，可重试"。纯本地识别通常在 1 秒内返回；25 秒是给 AI 文本处理（内部 12 秒上限）和注入回读留出的总预算。
 
 后端 B 的 `RESULT` 使用 `ok=false`、`text=""`、`reason="ime_unconfirmed"`、`path="ime"`，表示音频已写入虚拟声卡，但无法确认输入法是否已经上屏；手机显示“已发送到输入法”，不显示“已上屏”。

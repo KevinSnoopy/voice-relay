@@ -6,8 +6,8 @@
 
 VoiceRelay is two apps:
 
-- **macOS menu bar app** (SwiftUI): receives audio, transcribes locally with sherpa-onnx + SenseVoice, injects text at the caret, and can switch apps/windows. Screen sharing is available as an experimental read-only feature.
-- **Mobile app** (Flutter): hold-to-talk, control keys, status; Bonjour discovery, QR pairing, optional BLE fallback.
+- **macOS menu bar app** (SwiftUI): receives audio, transcribes locally with sherpa-onnx + SenseVoice, optionally post-processes text (punctuation / AI polish / formal / developer / translate), injects text at the caret, and can switch apps/windows. Screen sharing is available as an experimental read-only feature.
+- **Mobile app** (Flutter): hold-to-talk, text-mode selector, confirm-before-send, history re-inject, control keys, status; Bonjour discovery, QR pairing, optional BLE fallback, Opus encoding (automatic PCM16 fallback).
 
 ## Screenshots
 
@@ -39,7 +39,7 @@ The DMG is **not notarized** by Apple, so the first launch needs right-click →
 2. Install the Android APK, join the same Wi-Fi, scan the QR code shown on the Mac (or enter `IP:8787` + the 6-digit code).
 3. Hold the button on the phone and speak; release, and the text appears at the Mac caret.
 
-Pairing uses a one-time code and HKDF-derived long-term keys stored in Keychain/Keystore. Audio frames are authenticated with application-level HMAC; no Bluetooth pairing is required.
+Pairing uses a one-time code and HKDF-derived long-term keys: the phone stores its key in Keychain/Keystore, the Mac in the macOS Keychain, and the pairing code rotates after the first successful pairing. Audio frames are authenticated with application-level HMAC; no Bluetooth pairing is required.
 
 ## Build
 
@@ -66,6 +66,11 @@ Requirements: macOS 13+, Xcode 15+, Swift 5.9; Flutter 3.38.x, Android SDK, JDK 
 - LAN-only; no relay, no accounts, no multi-device sync.
 - BLE fallback, screen viewing and iOS builds are implemented but not hardware-verified.
 - Secure Input fields are refused by design.
+- Text injection verifies the frontmost app and reads back the inserted text; the clipboard paste fallback (opt-in) never overwrites content you copy while it is running.
+- Voice command mode handles a fixed Chinese grammar (switch/open an app, next/previous app or window, undo, return, delete N characters, select all); unmatched speech is reported, not injected.
+- Cross-device clipboard moves text both ways between the phone and the Mac over the authenticated LAN channel.
+- AI text modes need an OpenAI-compatible endpoint configured on the Mac; without one they fall back to the raw transcript.
+- Screen sharing adds pause/resume, automatic pause on Secure Input, an app blacklist, a timeout, stop-on-lock, background recovery, and an opt-in touchpad (mouse control is off by default and limited to authenticated live sessions).
 
 ## Contributing
 

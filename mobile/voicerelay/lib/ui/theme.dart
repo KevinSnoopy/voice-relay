@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 
-const Color vrPrimary = Color(0xFF2563EB);
-const Color vrPrimaryLight = Color(0xFF3B82F6);
-const Color vrBg = Color(0xFFF8FAFC);
-const Color vrSurface = Color(0xFFFFFFFF);
-const Color vrInk = Color(0xFF0F172A);
-const Color vrMuted = Color(0xFF64748B);
-const Color vrBorder = Color(0xFFE2E8F0);
-const Color vrSuccess = Color(0xFF10B981);
-const Color vrRecording = Color(0xFFF43F5E);
-const Color vrWarning = Color(0xFFF59E0B);
+import 'tokens.dart';
+
+const Color vrPrimary = VRTokens.brandPrimary;
+const Color vrPrimaryLight = VRTokens.brandPrimaryLight;
+const Color vrBg = VRTokens.background;
+const Color vrSurface = VRTokens.surface;
+const Color vrInk = VRTokens.ink;
+const Color vrMuted = VRTokens.muted;
+const Color vrBorder = VRTokens.border;
+const Color vrSuccess = VRTokens.success;
+const Color vrRecording = VRTokens.recording;
+const Color vrWarning = VRTokens.warning;
 
 ThemeData buildTheme() {
   final scheme = ColorScheme.fromSeed(
@@ -30,6 +32,13 @@ ThemeData buildTheme() {
       elevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: vrInk),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: vrSurface,
+      indicatorColor: vrPrimary.withValues(alpha: 0.12),
+      height: 62,
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      labelTextStyle: const WidgetStatePropertyAll(TextStyle(fontSize: 11, color: vrMuted)),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
