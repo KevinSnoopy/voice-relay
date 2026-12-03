@@ -28,7 +28,7 @@ VoiceRelay 由两部分组成：
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|
-| macOS 13+ | [VoiceRelay-1.1.0-macos-arm64.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Apple Silicon 原生（arm64） |
+| macOS 13+ | arm64 原生包构建中（GitHub arm64 托管机排队） | Apple Silicon 可先用下方 Intel 包经 Rosetta 运行 |
 | macOS 13+ | [VoiceRelay-1.1.0.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Intel（x86_64）；Apple Silicon 也可经 Rosetta 运行 |
 | Android 10+ | [VoiceRelay-1.1.0.apk](https://github.com/KevinSnoopy/voice-relay/releases/latest) | 通用包，debug 签名，侧载安装 |
 | iOS 15+ | 暂无预编译包 | 用 Xcode 从源码构建，见[构建](#从源码构建) |

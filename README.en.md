@@ -26,7 +26,7 @@ VoiceRelay is two apps:
 
 | Platform | Package | Notes |
 |---|---|---|
-| macOS 13+ | [VoiceRelay-1.1.0-macos-arm64.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Apple Silicon native (arm64) |
+| macOS 13+ | arm64 build pending (GitHub arm64 runner queue) | Use the Intel DMG below via Rosetta for now |
 | macOS 13+ | [VoiceRelay-1.1.0.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Intel (x86_64); also runs on Apple Silicon via Rosetta |
 | Android 10+ | [VoiceRelay-1.1.0.apk](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Universal APK, debug-signed, sideload |
 | iOS 15+ | Build from source | Requires Xcode and a signing team |
