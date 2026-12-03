@@ -57,7 +57,7 @@ class _HomeShellState extends State<HomeShell> {
       body: IndexedStack(
         index: _index,
         children: [
-          HomeScreen(state: state, onOpenSettings: () => _select(3), onOpenHistory: () => _select(1)),
+          HomeScreen(state: state),
           HistoryScreen(state: state, embedded: true),
           DevicesTab(state: state),
           SettingsScreen(state: state, embedded: true),
@@ -640,15 +640,9 @@ class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.state,
-    this.onOpenSettings,
-    this.onOpenHistory,
   });
 
   final AppState state;
-  /// When hosted in the tab shell, switch to the 设置 tab instead of pushing.
-  final VoidCallback? onOpenSettings;
-  /// Switch to the 历史 tab from the "最近输入" card.
-  final VoidCallback? onOpenHistory;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -668,21 +662,22 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             _StatusBar(
               state: state,
-              onSettings: widget.onOpenSettings ?? () => _openSettings(context),
+
             ),
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 children: [
-                  ScreenPreviewCard(
-                    host: state.host,
-                    port: state.port,
-                    code: state.code,
-                    macName: state.macName,
-                    enabled: state.connected && state.transportLabel != '蓝牙',
-                  ),
-                  _MacControlCard(state: state),
-                  const SizedBox(height: 10),
+                  if (connected) ...[
+                    ScreenPreviewCard(
+                      host: state.host,
+                      port: state.port,
+                      code: state.code,
+                      macName: state.macName,
+                      enabled: state.transportLabel != '蓝牙',
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   VrModeSelector(
                     options: [
                       for (final option in textModeOptions)
@@ -699,14 +694,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       phrases: state.quickPhrases.take(6).toList(),
                       busy: state.busy,
                       onTap: state.sendQuickPhrase,
-                    ),
-                  ],
-                  if (state.history.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    VrRecentInputs(
-                      entries: state.history,
-                      onOpenAll: widget.onOpenHistory ?? () {},
-                      onTapEntry: (entry) => state.reinjectHistory(entry.text),
                     ),
                   ],
                   if (state.phase == Phase.review && state.pendingText.isNotEmpty) ...[
@@ -804,6 +791,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         ],
                       ),
                     ),
+                  if (connected) ...[
+                    const SizedBox(height: 10),
+                    _MacControlCard(state: state),
+                  ],
                 ],
               ),
             ),
@@ -879,10 +870,6 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.state.stopRecording(cancel: true);
   }
 
-  void _openSettings(BuildContext context) {
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsScreen(state: widget.state)));
-  }
-
   void _copy(BuildContext context, String text) {
     if (text.isEmpty) return;
     Clipboard.setData(ClipboardData(text: text));
@@ -891,10 +878,9 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _StatusBar extends StatelessWidget {
-  const _StatusBar({required this.state, required this.onSettings});
+  const _StatusBar({required this.state});
 
   final AppState state;
-  final VoidCallback onSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -944,20 +930,26 @@ class _StatusBar extends StatelessWidget {
               style: const TextStyle(fontSize: 10, color: vrMuted),
             ),
           ),
-          IconButton(onPressed: onSettings, icon: const Icon(Icons.settings_outlined, size: 20)),
         ],
       ),
     );
   }
 }
 
-class _MacControlCard extends StatelessWidget {
+class _MacControlCard extends StatefulWidget {
   const _MacControlCard({required this.state});
 
   final AppState state;
 
+  @override
+  State<_MacControlCard> createState() => _MacControlCardState();
+}
+
+class _MacControlCardState extends State<_MacControlCard> {
+  bool _expanded = false;
+
   Future<void> _run(BuildContext context, int subtype, {Map<String, dynamic> args = const {}}) async {
-    final result = await state.sendQuickCommand(subtype, args: args);
+    final result = await widget.state.sendQuickCommand(subtype, args: args);
     if (!context.mounted) return;
     final isAppSwitch = subtype == 0x01 || subtype == 0x0B || subtype == 0x0C || subtype == 0x0D;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -968,13 +960,29 @@ class _MacControlCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final state = widget.state;
     final enabled = state.connected &&
         !state.controlBusy &&
         state.phase != Phase.listening &&
         state.phase != Phase.recognizing;
-    final currentApp = state.frontApp.isEmpty ? '等待 Mac 状态' : state.frontApp;
+
+    Widget action(String label, String shortcut, IconData icon, int subtype,
+        {Map<String, dynamic> args = const {}}) {
+      return Expanded(
+        child: _QuickAction(
+          label: label,
+          shortcut: shortcut,
+          icon: icon,
+          enabled: enabled,
+          onTap: () => _run(context, subtype, args: args),
+        ),
+      );
+    }
+
+    Widget gap() => const SizedBox(width: 8);
+
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 12),
       decoration: BoxDecoration(
         color: vrSurface,
         borderRadius: BorderRadius.circular(16),
@@ -985,170 +993,101 @@ class _MacControlCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.laptop_mac_rounded, size: 18, color: vrPrimary),
+              const Icon(Icons.laptop_mac_rounded, size: 17, color: vrPrimary),
               const SizedBox(width: 8),
               const Text('Mac 快捷控制', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               const Spacer(),
-              Text(
-                state.connected ? '已连接' : '未连接',
-                style: TextStyle(fontSize: 10, color: state.connected ? vrSuccess : vrMuted),
+              TextButton(
+                onPressed: () => setState(() => _expanded = !_expanded),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(_expanded ? '收起' : '全部控制', style: const TextStyle(fontSize: 12)),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            state.frontApp.isEmpty ? '连接后显示 Mac 当前 App' : '当前 App：$currentApp',
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          if (state.frontApp.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              state.frontEditable
-                  ? '光标：${state.frontFocus.isEmpty ? '已就绪' : state.frontFocus}'
-                  : '当前 App 没有可输入焦点',
-              style: TextStyle(fontSize: 10, color: state.frontEditable ? vrMuted : vrWarning),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Text(
+              state.frontApp.isEmpty ? '等待 Mac 当前 App' : '当前 App：${state.frontApp}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
+          ),
+          if (state.frontApp.isNotEmpty && !state.frontEditable)
+            const Padding(
+              padding: EdgeInsets.only(top: 3, right: 6),
+              child: Text(
+                '当前 App 没有可输入焦点',
+                style: TextStyle(fontSize: 10, color: vrWarning),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Row(
+              children: [
+                action('上一个 App', '⌘⇧Tab', Icons.keyboard_tab_rounded, 0x0C),
+                gap(),
+                action('下一个 App', '⌘Tab', Icons.swap_horiz_rounded, 0x0B),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: Row(
+              children: [
+                action('回车发送', '↵', Icons.keyboard_return_rounded, 0x04),
+                gap(),
+                action('撤销', '⌘Z', Icons.undo_rounded, 0x0A),
+              ],
+            ),
+          ),
+          if (_expanded) ...[
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Row(
+                children: [
+                  action('下一个窗口', '⌘`', Icons.web_asset_rounded, 0x0D),
+                  gap(),
+                  action('Shift+回车', '⇧↵', Icons.keyboard_return_rounded, 0x0F),
+                  gap(),
+                  action('删除', '⌫', Icons.backspace_rounded, 0x05, args: const {'count': 1}),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Row(
+                children: [
+                  action('上一个输入框', '⇧Tab', Icons.keyboard_tab_rounded, 0x03),
+                  gap(),
+                  action('下一个输入框', 'Tab', Icons.keyboard_tab_rounded, 0x02),
+                  gap(),
+                  action('首个输入框', '聚焦', Icons.center_focus_strong_rounded, 0x0E),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Row(
+                children: [
+                  action('全选', '⌘A', Icons.select_all_rounded, 0x09),
+                  gap(),
+                  action('取消会话', 'Esc', Icons.close_rounded, 0x07),
+                ],
+              ),
+            ),
           ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _QuickAction(
-                  label: '上一个 App',
-                  shortcut: '⌘⇧Tab',
-                  icon: Icons.keyboard_tab_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x0C),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '下一个 App',
-                  shortcut: '⌘Tab',
-                  icon: Icons.swap_horiz_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x0B),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '下一个窗口',
-                  shortcut: '⌘`',
-                  icon: Icons.web_asset_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x0D),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _QuickAction(
-                  label: '上一个输入框',
-                  shortcut: '⇧Tab',
-                  icon: Icons.keyboard_tab_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x03),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '下一个输入框',
-                  shortcut: 'Tab',
-                  icon: Icons.keyboard_tab_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x02),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '首个输入框',
-                  shortcut: '聚焦',
-                  icon: Icons.center_focus_strong_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x0E),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _QuickAction(
-                  label: 'Shift+回车',
-                  shortcut: '⇧↵',
-                  icon: Icons.keyboard_return_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x0F),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '回车发送',
-                  shortcut: '↵',
-                  icon: Icons.keyboard_return_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x04),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '删除',
-                  shortcut: '⌫',
-                  icon: Icons.backspace_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x05, args: const {'count': 1}),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _QuickAction(
-                  label: '全选',
-                  shortcut: '⌘A',
-                  icon: Icons.select_all_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x09),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '撤销',
-                  shortcut: '⌘Z',
-                  icon: Icons.undo_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x0A),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickAction(
-                  label: '取消会话',
-                  shortcut: 'Esc',
-                  icon: Icons.close_rounded,
-                  enabled: enabled,
-                  onTap: () => _run(context, 0x07),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -1411,63 +1350,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const VrSectionTitle('设置', large: true),
               const SizedBox(height: 12),
             ],
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.laptop_mac_rounded),
-                title: Text(state.macName.isEmpty ? '未连接' : state.macName),
-                subtitle: Text(state.connected
-                    ? '已连接 · ${state.transportLabel}'
-                    : state.phase == Phase.connecting
-                        ? '正在连接…'
-                        : '未连接'),
-                trailing: state.connected
-                    ? const Text('在线', style: TextStyle(fontSize: 11, color: vrSuccess))
-                    : null,
-              ),
-            ),
-            const SizedBox(height: 14),
-            if (state.savedDevices.isNotEmpty) ...[
-              const VrSectionTitle('已保存的 Mac'),
-              const SizedBox(height: 8),
-              Card(
-                child: Column(
-                  children: [
-                    for (final device in state.savedDevices)
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.laptop_mac_rounded, size: 20),
-                        title: Text(device.label, style: const TextStyle(fontSize: 13)),
-                        subtitle: Text('${device.host}:${device.port}', style: const TextStyle(fontSize: 11)),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (state.connected && state.host == device.host && state.port == device.port)
-                              const Text('当前', style: TextStyle(fontSize: 11, color: vrSuccess))
-                            else
-                              TextButton(
-                                onPressed: state.busy
-                                    ? null
-                                    : () async {
-                                        final ok = await state.connectSaved(device);
-                                        if (ok && context.mounted && !widget.embedded) {
-                                          Navigator.of(context).pop();
-                                        }
-                                      },
-                                child: const Text('连接'),
-                              ),
-                            IconButton(
-                              tooltip: '删除',
-                              icon: const Icon(Icons.delete_outline_rounded, size: 18, color: vrMuted),
-                              onPressed: () => state.removeSavedDevice(device.id),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-            ],
             const VrSectionTitle('连接'),
             const SizedBox(height: 8),
             TextField(controller: _host, decoration: const InputDecoration(labelText: 'Mac IP')),
@@ -1685,28 +1567,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.history_rounded),
-                title: const Text('历史记录'),
-                subtitle: Text(state.history.isEmpty ? '还没有记录' : '${state.history.length} 条已保存'),
-                trailing: const Icon(Icons.chevron_right_rounded, color: vrMuted),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(builder: (_) => HistoryScreen(state: state)),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.link_off_rounded, color: vrRecording),
-                title: const Text('断开这台 Mac', style: TextStyle(color: vrRecording)),
-                onTap: () async {
-                  await state.disconnect();
-                  if (context.mounted && !widget.embedded) Navigator.of(context).pop();
-                },
-              ),
-            ),
             const SizedBox(height: 18),
             const Center(child: Text('语音遥控 1.1.0 · 自用版', style: TextStyle(fontSize: 10, color: vrMuted))),
           ],

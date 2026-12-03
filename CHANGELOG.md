@@ -4,12 +4,20 @@
 
 ## [1.1.0] - 2026-12-02
 
+### Changed
+
+- 手机主屏布局精简（APK 已重新打包）：未连接时隐藏屏幕预览与快捷控制；快捷控制默认只显示「上一个/下一个 App、回车发送、撤销」4 个高频键，点「全部控制」再展开其余 8 个；「最近输入」从主屏移除，统一到历史 Tab。
+
+### Fixed
+
+- 底部 Tab 与页面职责去重：输入页移除设置齿轮；设置页不再显示当前/已保存设备、断开入口与历史入口（归属「设备」「历史」Tab）。
+
+
 ### Added
 
 - `vrmatrix` 新增 `--enable-ax`：诊断前请求 Electron/Chromium 开启辅助功能树（约 1.2 s/应用），让 Slack/飞书/VS Code 的角色与候选元素可见。
 - Mac「设置 › 诊断」新增「清除诊断日志」：一键删除本机 JSONL 日志（不含识别文本），与手机隐私区对应。
 - 手机设置新增「隐私」区：保存识别历史开关、清理 30 天前记录、清空全部历史；说明 AI/屏幕共享开关在 Mac 端、音频不出局域网。
-- 主屏新增「最近输入」卡：显示最近 2 条历史（时间/状态芯片），点击重新输入，右上可跳到历史 Tab。
 - 注入矩阵自动化：`tools/acceptance/inject_matrix.sh` 用隔离 profile 自动跑 Chrome 与 TextEdit 并生成 `docs/verification/` 报告；Unicode 路径在 AXFocused 无效时点击目标框中心再输入（修复 Monaco/Electron 隐藏输入框）。
 - 注入兼容性：对 Electron/Chromium 应用按需开启 `AXManualAccessibility` 并轮询等待 AX 树（≤2.5 s）；实测 VS Code Unicode/verified/174 ms、Chrome 143 ms。
 - Mac「语音引擎」新增「校验模型文件」：按体积阈值检查 model.int8.onnx 与 tokens.txt，并显示当前生效的模型目录。

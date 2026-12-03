@@ -17,6 +17,7 @@ void main() {
     await tester.pump();
 
     expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
     for (final label in ['输入', '历史', '设备', '设置']) {
       expect(
         find.descendant(of: find.byType(NavigationBar), matching: find.text(label)),
@@ -34,10 +35,13 @@ void main() {
 
     await tapTab('设备');
     expect(find.text('已保存的 Mac'), findsOneWidget);
+    expect(find.text('断开这台 Mac'), findsNothing);
     expect(find.text('添加 / 切换 Mac'), findsOneWidget);
 
     await tapTab('设置');
     expect(find.text('Mac IP'), findsOneWidget);
+    expect(find.text('历史记录'), findsNothing);
+    expect(find.text('断开这台 Mac'), findsNothing);
 
     await tapTab('输入');
     expect(find.text('未连接 Mac'), findsWidgets);
