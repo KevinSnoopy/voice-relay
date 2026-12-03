@@ -8,8 +8,8 @@
 
    | 机器 | 文件 |
    |---|---|
-   | Apple Silicon（M1/M2/M3/M4…） | `VoiceRelay-1.0.0-macos-arm64.dmg` |
-   | Intel | `VoiceRelay-1.0.0.dmg` |
+   | Apple Silicon（M1/M2/M3/M4…） | `VoiceRelay-1.1.0-macos-arm64.dmg` |
+   | Intel | `VoiceRelay-1.1.0.dmg` |
 
    不确定的话：左上角  → 关于本机，看「芯片」是 Apple 还是 Intel。
 
@@ -20,7 +20,7 @@
 > DMG 是 ad-hoc 签名、未公证的社区构建，所以系统会要求手动确认一次。校验完整性：
 >
 > ```bash
-> shasum -a 256 VoiceRelay-1.0.0-macos-arm64.dmg   # 或 VoiceRelay-1.0.0.dmg
+> shasum -a 256 VoiceRelay-1.1.0-macos-arm64.dmg   # 或 VoiceRelay-1.1.0.dmg
 > ```
 
 ### 2. 授权
@@ -73,7 +73,7 @@ VoiceRelay 是菜单栏 App，启动后没有 Dock 图标，请到屏幕右上�
 
 ## Android
 
-1. 下载 `VoiceRelay-1.0.0.apk`。
+1. 下载 `VoiceRelay-1.1.0.apk`。
 2. 允许「安装未知来源应用」，安装。
 3. 首次打开授予麦克风、相机（扫码）、附近设备（BLE）权限。
 4. 连接步骤同上。

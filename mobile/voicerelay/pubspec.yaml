@@ -1,7 +1,7 @@
 name: voicerelay
 description: VoiceRelay 手机端：按住说话，字出现在 Mac 上。
 publish_to: "none"
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ">=3.0.0 <4.0.0"

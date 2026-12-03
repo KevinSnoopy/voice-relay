@@ -27,9 +27,10 @@ if [ -z "$FLUTTER" ]; then
 fi
 
 export PATH="$(dirname "$FLUTTER"):$PATH"
+VERSION="${VERSION:-$(awk '/^version:/ {split($2,a,"+"); print a[1]; exit}' pubspec.yaml)}"
 flutter pub get
 flutter build apk --release
 
 mkdir -p build/dist
-cp build/app/outputs/flutter-apk/app-release.apk build/dist/VoiceRelay-1.0.0.apk
-echo "==> build/dist/VoiceRelay-1.0.0.apk"
+cp build/app/outputs/flutter-apk/app-release.apk "build/dist/VoiceRelay-${VERSION}.apk"
+echo "==> build/dist/VoiceRelay-${VERSION}.apk"

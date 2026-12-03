@@ -486,7 +486,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
         URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
             DispatchQueue.main.async {
                 guard let self else { return }

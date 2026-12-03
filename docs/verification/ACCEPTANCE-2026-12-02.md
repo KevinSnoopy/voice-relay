@@ -16,8 +16,8 @@
 
 | 平台 | 路径 | SHA256 |
 |---|---|---|
-| macOS（Intel，ad-hoc 签名，19 MB） | `mac/build/VoiceRelay-1.0.0.dmg` | `e7b84b49d96dd7803bfdf884b7451710800f89b51516235ca7dd9d1505a3ccaf` |
-| Android（debug 签名，101 MB） | `mobile/voicerelay/build/dist/VoiceRelay-1.0.0.apk` | `d5ec535ff59ed01da3fd6a929a2323d535cf27e779e6f411720a7047f25abe57` |
+| macOS（Intel，ad-hoc 签名，19 MB） | `mac/build/VoiceRelay-1.1.0.dmg` | `66a2a064cc1677c16c84ef2f71bf1d93871ac1c33405bc30428dff3a5bcf2969` |
+| Android（debug 签名，101 MB） | `mobile/voicerelay/build/dist/VoiceRelay-1.1.0.apk` | `3f9636a29226c8265084fba4ed08900e323bde2e5a116b57fb2d680c403e03a3` |
 
 安装：DMG 拖入「应用程序」后按 INSTALL.md 授权；APK 侧载。两者版本号仍为 1.0.0，内容为 12-02 当日全部改动。
 

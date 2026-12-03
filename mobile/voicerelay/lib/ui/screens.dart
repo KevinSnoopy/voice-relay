@@ -1708,7 +1708,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 18),
-            const Center(child: Text('语音遥控 1.0.0 · 自用版', style: TextStyle(fontSize: 10, color: vrMuted))),
+            const Center(child: Text('语音遥控 1.1.0 · 自用版', style: TextStyle(fontSize: 10, color: vrMuted))),
           ],
         ),
       ),

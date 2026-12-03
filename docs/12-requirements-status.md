@@ -97,8 +97,8 @@
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| macOS 安装包 | `mac/build/VoiceRelay-1.0.0.dmg` | Intel / ad-hoc 签名 / UDZO，19 MB，SHA256 `e7b84b49d96dd7803bfdf884b7451710800f89b51516235ca7dd9d1505a3ccaf` |
-| Android 安装包 | `mobile/voicerelay/build/dist/VoiceRelay-1.0.0.apk` | 通用包 / debug 签名 / 101 MB，SHA256 `d5ec535ff59ed01da3fd6a929a2323d535cf27e779e6f411720a7047f25abe57` |
+| macOS 安装包 | `mac/build/VoiceRelay-1.1.0.dmg` | Intel / ad-hoc 签名 / UDZO，19 MB，SHA256 `66a2a064cc1677c16c84ef2f71bf1d93871ac1c33405bc30428dff3a5bcf2969` |
+| Android 安装包 | `mobile/voicerelay/build/dist/VoiceRelay-1.1.0.apk` | 通用包 / debug 签名 / 101 MB，SHA256 `3f9636a29226c8265084fba4ed08900e323bde2e5a116b57fb2d680c403e03a3` |
 | 设计 Token 基准 | `shared/design-tokens.json` | `python3 tools/tokens/verify_tokens.py` 校验两端 |
 | 注入矩阵工具 | `mac` → `swift run vrmatrix` | 只读诊断 / `--inject <bundleId>` 单点注入 |
 

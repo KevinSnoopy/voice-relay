@@ -1122,7 +1122,7 @@ struct AboutView: View {
                     .foregroundStyle(accent)
                 VStack(alignment: .leading) {
                     Text("VoiceRelay").font(.system(size: 16, weight: .semibold))
-                    Text("1.0.0 (1) · 自用版").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("1.1.0 (2) · 自用版").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
             Divider()
@@ -1132,7 +1132,7 @@ struct AboutView: View {
             }
             Button("复制诊断信息") {
                 let text = """
-                VoiceRelay 1.0.0
+                VoiceRelay 1.1.0
                 port=\(state.settings.port)
                 connected=\(self.state.snapshot.connected)
                 model=\(self.state.snapshot.model)

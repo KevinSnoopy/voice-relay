@@ -2,7 +2,7 @@
 
 本项目从 v1.0.0 开始对外开源。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.1.0] - 2026-12-02
 
 ### Added
 

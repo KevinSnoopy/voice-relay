@@ -103,7 +103,7 @@ S1 关注项：
 | 单元测试 | Mac 59 个通过（含 3 个 TCP 回环端到端：HELLO→AUTH→AUDIO→RESULT、确认模式 + `CMD 0x10` 注入、错误配对码拒绝）；其余覆盖帧、认证、PCM、指令、剪贴板策略、文本管线、场景路由、语音命令、配对轮换、模型校验、屏幕隐私与触控策略、版本比较、IME 未确认语义。Flutter 22 个协议/心跳/确认模式/实时预览/设备列表/版本协商/四 Tab/通知通道测试通过 |
 | 注入 | 默认只走 AX/Unicode 直接写入；成功必须回读确认，失败显示「未送达」且不静默复制。当前辅助功能已授权，S3 矩阵仍未完成 |
 | 注入矩阵工具 | `vrmatrix` 只读诊断可用；单点实测：TextEdit `path=ax`、`verified=true`、165 ms（2026-11-30）；Chrome（隔离 profile，`data:` 页面文本框）`path=unicode`、`verified=true`、`focusStable=true`、143 ms；VS Code（隔离 user-data-dir，临时文件编辑器）`path=unicode`、`verified=true`、174 ms；Xcode（临时 .swift 文件，测后退出）`path=ax`、`verified=true`、203 ms（均为 2026-12-02，Electron 需 AX 手动开启 + 约 1.2 s 建树）。其余 App 见文档矩阵。自动化子集：`tools/acceptance/inject_matrix.sh`（Chrome+TextEdit 自动，VS Code 手动），报告在 `docs/verification/` |
-| 发布打包 | ✅ 2026-11-30 本机 `package-dmg.sh` 生成 `VoiceRelay-1.0.0.dmg`（Intel、ad-hoc 签名、19 MB，SHA256 `e7b84b49…5a3ccaf`）；Android release APK 同步构建成功（SHA256 `d5ec535f…f25abe57`） |
+| 发布打包 | ✅ 2026-11-30 本机 `package-dmg.sh` 生成 `VoiceRelay-1.1.0.dmg`（Intel、ad-hoc 签名、19 MB，SHA256 `66a2a064…5bcf2969`）；Android release APK 同步构建成功（SHA256 `3f9636a2…403e03a3`） |
 | BLE / 后端 B / 悬浮窗 / 开机自启 | 代码完成；B 停流只报「已发送·未确认」；未做硬件/驱动验收（S4/S5） |
 
 2026-11-26 状态复核：SenseVoice int8 模型文件存在（约 228 MB），当前运行实例也已加载；重启后可重新加载。Android 模拟器已验证权限、mDNS、认证、STATE、收音、失败保留文本、快速点按不卡死，以及指定 App 置顶后 STATE 同步；隔离 daemon 无辅助功能权限时，⌘Tab 会明确拒绝。关闭模拟器 Wi-Fi 未切断既有 TCP，因此不作为断网结论。

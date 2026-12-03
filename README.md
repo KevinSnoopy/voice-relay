@@ -28,9 +28,9 @@ VoiceRelay 由两部分组成：
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|
-| macOS 13+ | [VoiceRelay-1.0.0-macos-arm64.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Apple Silicon 原生（arm64） |
-| macOS 13+ | [VoiceRelay-1.0.0.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Intel（x86_64）；Apple Silicon 也可经 Rosetta 运行 |
-| Android 10+ | [VoiceRelay-1.0.0.apk](https://github.com/KevinSnoopy/voice-relay/releases/latest) | 通用包，debug 签名，侧载安装 |
+| macOS 13+ | [VoiceRelay-1.1.0-macos-arm64.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Apple Silicon 原生（arm64） |
+| macOS 13+ | [VoiceRelay-1.1.0.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Intel（x86_64）；Apple Silicon 也可经 Rosetta 运行 |
+| Android 10+ | [VoiceRelay-1.1.0.apk](https://github.com/KevinSnoopy/voice-relay/releases/latest) | 通用包，debug 签名，侧载安装 |
 | iOS 15+ | 暂无预编译包 | 用 Xcode 从源码构建，见[构建](#从源码构建) |
 
 安装包**未做 Apple 公证**：首次打开需要右键 → 打开，或在“系统设置 › 隐私与安全性”里点“仍要打开”。完整步骤见 [docs/INSTALL.md](docs/INSTALL.md)。
@@ -122,9 +122,9 @@ swift run vrmatrix               # 注入兼容性矩阵（只读诊断，不输
 打包 DMG：
 
 ```bash
-VERSION=1.0.0 ./scripts/package-dmg.sh
-# Apple Silicon 产物：build/VoiceRelay-1.0.0-macos-arm64.dmg
-# Intel 产物：        build/VoiceRelay-1.0.0.dmg
+VERSION=1.1.0 ./scripts/package-dmg.sh
+# Apple Silicon 产物：build/VoiceRelay-1.1.0-macos-arm64.dmg
+# Intel 产物：        build/VoiceRelay-1.1.0.dmg
 ```
 
 在 Apple Silicon 上构建会链接 `vendor/opus-arm64` 与 `vendor/LiveKitWebRTC.xcframework`；在 Intel 上构建链接 `vendor/opus` 与 `vendor/WebRTC.xcframework`，脚本和 `Package.swift` 按 `uname -m` 自动选择。
@@ -139,7 +139,7 @@ VERSION=1.0.0 ./scripts/package-dmg.sh
 
 ```bash
 ./mobile/scripts/build-apk.sh
-# 产物：mobile/voicerelay/build/dist/VoiceRelay-1.0.0.apk
+# 产物：mobile/voicerelay/build/dist/VoiceRelay-1.1.0.apk
 ```
 
 当前 release 构建沿用 debug 签名，便于侧载体验；正式分发请按 [`docs/RELEASING.md`](docs/RELEASING.md) 配置自己的 keystore。

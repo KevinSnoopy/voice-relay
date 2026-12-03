@@ -26,9 +26,9 @@ VoiceRelay is two apps:
 
 | Platform | Package | Notes |
 |---|---|---|
-| macOS 13+ | [VoiceRelay-1.0.0-macos-arm64.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Apple Silicon native (arm64) |
-| macOS 13+ | [VoiceRelay-1.0.0.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Intel (x86_64); also runs on Apple Silicon via Rosetta |
-| Android 10+ | [VoiceRelay-1.0.0.apk](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Universal APK, debug-signed, sideload |
+| macOS 13+ | [VoiceRelay-1.1.0-macos-arm64.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Apple Silicon native (arm64) |
+| macOS 13+ | [VoiceRelay-1.1.0.dmg](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Intel (x86_64); also runs on Apple Silicon via Rosetta |
+| Android 10+ | [VoiceRelay-1.1.0.apk](https://github.com/KevinSnoopy/voice-relay/releases/latest) | Universal APK, debug-signed, sideload |
 | iOS 15+ | Build from source | Requires Xcode and a signing team |
 
 The DMG is **not notarized** by Apple, so the first launch needs right-click → Open, or “Open Anyway” in System Settings → Privacy & Security.
@@ -48,7 +48,7 @@ Pairing uses a one-time code and HKDF-derived long-term keys: the phone stores i
 cd mac
 ./scripts/fetch-deps.sh
 swift test
-VERSION=1.0.0 ./scripts/package-dmg.sh
+VERSION=1.1.0 ./scripts/package-dmg.sh
 
 # Android
 ./mobile/scripts/build-apk.sh
