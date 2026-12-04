@@ -154,7 +154,7 @@ tools/icons/            应用图标：render_icon.swift（矢量母版）+ buil
 
 完整记录见 [ACCEPTANCE-2026-12-05](verification/ACCEPTANCE-2026-12-05.md)。环境：Android Emulator API 36.1（x86_64）+ Intel Mac，`adb reverse` 映射 8787/8788。
 
-实测通过：配对（配对码一次性轮换）、重启后免码重连、Opus 音频 58 包与 PCM16 兜底、`vrphone` 真实语音逐字识别（21 字 / ASR 366 ms）、TextEdit AX 注入（verified / 140 ms）、确认模式编辑后 `CMD 0x10`、快捷短语、双向剪贴板、历史重发、撤销/回车/上下 App 切换（状态同步）、屏幕共享认证与暂停/停止、前台服务与常驻通知、Chrome Unicode 注入（160 ms）。
+实测通过：配对（配对码一次性轮换）、重启后免码重连、Opus 音频 58 包与 PCM16 兜底、`vrphone` 真实语音逐字识别（21 字 / ASR 366 ms）、TextEdit AX 注入（verified / 140 ms）、确认模式编辑后 `CMD 0x10`、快捷短语、双向剪贴板、历史重发、撤销/回车/上下 App 切换（状态同步）、屏幕共享认证/实时画面/暂停/停止、前台服务与常驻通知、Chrome Unicode 注入（160 ms）。
 
 本轮修复的真实缺陷：
 
@@ -165,4 +165,4 @@ tools/icons/            应用图标：render_icon.swift（矢量母版）+ buil
 | 切换 App 后手机“当前 App”仍显示旧应用 | `⌘Tab` 异步完成，Mac 立即读取前台 | `nextApp/previousApp` 延迟 450 ms 推 `STATE` |
 | 重连后偶发回落 PCM16 | `close()` 销毁 Opus 编码器，重连重建偶发失败 | 关闭时仅 `reset()` 清帧、保留编码器 |
 
-未完成（外部条件）：屏幕录制 TCC（画面黑底）、模拟器麦克风宿主授权（收音多为静音，识别质量用 `vrphone` 同协议验证）、AI Key、BLE 硬件、微信/飞书等特定 App、iOS 与签名公证。
+未完成（外部条件）：模拟器麦克风宿主授权（收音多为静音，识别质量用 `vrphone` 同协议验证）、AI Key、BLE 硬件、微信/飞书等特定 App、iOS 与签名公证。

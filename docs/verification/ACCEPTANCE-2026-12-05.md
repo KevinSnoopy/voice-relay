@@ -31,7 +31,7 @@
 | 10 | 跨设备剪贴板 | Mac→手机：`pbcopy` 后点“Mac 剪贴板 → 手机”；手机→Mac：改 Mac 剪贴板后点“手机剪贴板 → Mac” | 双向通过（手机剪贴板出现 `MACCLIP-061215`；Mac `pbpaste` 由 `CHANGED-9999` 变为 `MACCLIP-061215`） | `18/20.png`；`pbpaste` 前后值 |
 | 11 | 历史记录 | 历史 Tab；对 `confirm－test` 点“重新输入到 Mac”/“复制” | 通过；重新注入 `inject_text len=12` | `28/29.png` |
 | 12 | Mac 快捷控制 | 撤销、回车、上一个/下一个 App | 撤销移除已上屏文本；回车插入换行；切换 App 后手机“当前 App”同步为 Google Chrome / 文本编辑 | `24/25.png`；uiautomator 文本 |
-| 13 | 屏幕共享 | 点“开启”→ 认证 → 暂停/继续 → 停止 | 认证 `screen_auth_ok`；暂停显示“画面已暂停/继续共享”；停止断开。画面为黑屏（见 §4） | `21/22/26/27.png`；screen 日志 |
+| 13 | 屏幕共享 | 点“开启”→ 认证 → 暂停/继续 → 停止；把 TextEdit 窗口置于可见前台后再开 | 认证 `screen_auth_ok`；暂停/继续/停止通过；预览实时显示 macOS 菜单栏与 TextEdit 窗口内容（写入 `SCREEN SHARE LIVE 2026-12-05` 后手机端可见）；早期黑屏是捕获了不可见/无窗口的 App | `21/22/26/27/37/38.png`；screen 日志 |
 | 14 | 前台服务 / 通知 | 连接后检查 | `RelayForegroundService isForeground=true`，`voicerelay_status` 常驻通知“已连接 … 按住手机说话…” | `dumpsys activity services` / `dumpsys notification`；`31-qs-panel.png` |
 | 15 | 快捷设置磁贴 / 小组件 | 组件声明与系统登记 | `VoiceRelayTileService` 已声明（`BIND_QUICK_SETTINGS_TILE`）；`VoiceRelayWidgetProvider` 已注册 | `dumpsys package` / `dumpsys appwidget` |
 
@@ -51,7 +51,6 @@
 
 | 项 | 现象 | 需要的动作 |
 |---|---|---|
-| 屏幕共享画面 | 会话/认证/暂停/停止均成功，但预览为黑屏；macOS 屏幕录制 TCC 无 `com.voicerelay.app` 记录 | 系统设置 → 隐私与安全性 → 屏幕录制，勾选并重启 VoiceRelay；之后可复测画面与延迟 |
 | 模拟器麦克风收音质量 | 录音/编码/上传/识别链路成功，但 qemu 由 launchd 拉起、无麦克风 TCC，宿主麦克风多为静音；扬声器回声下仅部分识别 | 在模拟器窗口勾选“Virtual microphone uses host audio input”并授予麦克风，或改用真机；识别质量已用 `vrphone` 同协议验证 |
 | AI 文本模式 | 未配置 OpenAI 兼容端点 → 按设计回落原文 | Mac 设置 › AI 处理填入 Base URL / Model / Key 后复测各模式 |
 | BLE 通道 | 模拟器无蓝牙适配器 | 两台真机（不同厂商）按 `docs/07` S4 验收 |
@@ -71,4 +70,5 @@
 
 - 模拟器 + Mac 已完成：配对/重连、Opus/PCM16、真实语音识别、AX/Unicode 注入、确认模式、快捷短语、双向剪贴板、历史重发、Mac 快捷控制、屏幕共享认证与暂停/停止、前台服务与通知、矩阵脚本与全部自动化测试。
 - 修复了 4 个会影响日常使用的真实缺陷（重连、屏幕认证、状态刷新、Opus 回落）。
-- 距离“全部功能目视验收”仅剩**屏幕录制权限**这一项需本机授权；其余为硬件/凭据/特定 App 的外部条件（见 §4）。
+- 屏幕共享在“被捕获窗口可见”时画面实时可见（`38-screen-live-text.png`）；早期黑屏是选中了不可见窗口，不是录屏权限缺失。
+- 其余未覆盖项均为硬件/凭据/特定 App 的外部条件（见 §4），模拟器上无法完成。
