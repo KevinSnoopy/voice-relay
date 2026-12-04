@@ -18,6 +18,7 @@ class ScreenPreviewCard extends StatefulWidget {
     required this.code,
     required this.macName,
     required this.enabled,
+    this.mid,
   });
 
   final String host;
@@ -25,6 +26,7 @@ class ScreenPreviewCard extends StatefulWidget {
   final String code;
   final String macName;
   final bool enabled;
+  final String? mid;
 
   @override
   State<ScreenPreviewCard> createState() => _ScreenPreviewCardState();
@@ -142,6 +144,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
         host: widget.host,
         port: widget.port + 1,
         code: widget.code,
+        mid: widget.mid,
       );
       client.addListener(_onClient);
       if (!mounted) {

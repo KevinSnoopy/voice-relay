@@ -58,6 +58,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String host = '';
   int port = 8787;
   String code = '';
+  String deviceMid = '';
   String macName = '';
   String transportLabel = '局域网';
   String bleDeviceId = '';
@@ -160,6 +161,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     host = prefs.getString('host') ?? '';
     port = prefs.getInt('port') ?? 8787;
     code = prefs.getString('code') ?? '';
+    deviceMid = prefs.getString('deviceMid') ?? '';
+    if (deviceMid.isEmpty) {
+      deviceMid = 'flutter-${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}';
+      await prefs.setString('deviceMid', deviceMid);
+    }
     bleDeviceId = prefs.getString('bleDevice') ?? '';
     recentText = prefs.getString('recentText') ?? '';
     textMode = prefs.getString('textMode') ?? 'raw';
@@ -221,7 +227,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     phase = Phase.connecting;
     notifyListeners();
     try {
-      await client.connect(host: host, port: port, code: code, name: name ?? '语音遥控');
+      await client.connect(host: host, port: port, code: code, name: name ?? '语音遥控', mid: deviceMid);
       await client.enableOpus();
       macName = client.macName;
       transportLabel = client.transportName;
@@ -266,7 +272,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final transport = BleTransport(device: device);
     try {
       await transport.connect();
-      await client.connectWith(transport, code: chosenCode, name: '语音遥控', label: '蓝牙');
+      await client.connectWith(transport, code: chosenCode, name: '语音遥控', label: '蓝牙', mid: deviceMid);
       await client.enableOpus();
       code = chosenCode;
       macName = client.macName;

@@ -13,8 +13,8 @@
 | 3 | 文本注入可靠性 | ✅🧪 | 注入事务（Secure Input → 前台 PID/焦点 → 可编辑 → 注入 → 回读 → 前台一致性）；`focus_changed`；粘贴恢复按 `changeCount` 保护用户剪贴板（D-16）；`vrmatrix` 只读诊断 + 单点注入；TextEdit 实测 AX/verified/165 ms、Chrome 实测 Unicode/verified/143 ms、VS Code 实测 Unicode/verified/174 ms、Xcode 实测 AX/verified/203 ms | 微信/飞书/Slack/Chrome/VS Code/Xcode/Notion 矩阵需人工执行（docs/07） |
 | 4 | 手机端完整输入面板 | ✅ | 输入模式切换、确认后发送（编辑/取消/发送）、历史 100 条 + 一键重新输入、快捷短语、实时预览、电平反馈、撤销/回车等控制键 | 波形为电平条/光晕，非设计稿 5 条竖波形（视觉差异） |
 | 5 | 传输层 | ✅ | Opus 40 ms（opus_flutter/opus_dart）+ PCM16 兜底；序号/时间戳/回放丢弃；5 s 心跳，15 s 无 pong 断开并停止录音；编码显示在状态条 | 发送队列长度未单独暴露（依赖 TCP/BLE 与心跳） |
-| 6 | 多设备管理 | ✅ | 手机保存最近 10 台 Mac（切换/删除，最近使用默认）；Mac 同时接受多台手机、设备吊销；设备密钥在钥匙串；配对码一次性（D-15） | 其他设备的在线状态不可见（只显示当前连接） |
-| 7 | 屏幕共享可用性 | 🧪 | 一键暂停/继续、Secure Input 自动暂停、应用屏蔽、10 分钟自动停止、锁屏/休眠停止、`state.reason`、手机后台自动恢复、断线自动重试（2 次退避）、可选触控板（D-17）、菜单栏状态行 | 真机延迟 P95/自适应码率需实测（WebRTC 自带拥塞控制，未做显式码率策略） |
+| 6 | 多设备管理 | ✅ | 手机保存最近 10 台 Mac（切换/删除，最近使用默认）；Mac 同时接受多台手机、设备吊销；设备密钥在钥匙串；配对码一次性（D-15）；2026-12-05 修复手机 `mid` 未持久化导致重启/轮换后无法重连，模拟器实测重启免码重连 | 其他设备的在线状态不可见（只显示当前连接） |
+| 7 | 屏幕共享可用性 | 🧪 | 一键暂停/继续、Secure Input 自动暂停、应用屏蔽、10 分钟自动停止、锁屏/休眠停止、`state.reason`、手机后台自动恢复、断线自动重试（2 次退避）、可选触控板（D-17）、菜单栏状态行；2026-12-05 模拟器实测认证/暂停/继续/停止通过，并修复屏幕通道 mid 不匹配导致的认证超时 | 预览画面需 macOS「屏幕录制」权限（本轮未授权，画面为黑）；真机延迟 P95/自适应码率待实测 |
 | 8 | 分发与稳定性 | 🧪 | Android 快速设置磁贴、通知栏状态、前台服务与桌面小组件；模型下载校验 + 上一版回滚；诊断日志导出/清除；检查更新（打开发布页）；协议版本协商 | Apple 公证、Android 正式签名、iOS 真机需证书/设备（外部） |
 
 ## 2. 创新功能（方案一 §2）
@@ -88,26 +88,36 @@
 
 ## 7. 人工验收清单
 
-1. 先跑 `tools/acceptance/inject_matrix.sh`（自动 Chrome/TextEdit，VS Code 手动）；TextEdit/Chrome/VS Code/Xcode 已实测通过，剩余微信/飞书/Slack/Notion 需人工（微信/飞书先用草稿框）。
+1. 先跑 `tools/acceptance/inject_matrix.sh`（自动 Chrome/TextEdit，VS Code 手动）；2026-12-05 复跑 Chrome `unicode/160 ms/ok`，TextEdit 由 App 实测 `ax/verified/140 ms`；剩余微信/飞书/Slack/Notion 需人工（微信/飞书先用草稿框）。
 2. 安装 iOS 真机验证 Opus、确认模式、屏幕预览与触控板。
 3. 安装 BlackHole 跑后端 B（S5）；开蓝牙跑 BLE（S4，10 分钟不积压）。
-4. 屏幕共享真机：720p30 连续 10 分钟丢帧/延迟、锁屏与后台恢复、Secure Input 暂停。
+4. 屏幕共享真机：720p30 连续 10 分钟丢帧/延迟、锁屏与后台恢复、Secure Input 暂停；本机需先在系统设置授予「屏幕录制」。
 5. 按 RELEASING.md 配置 Developer ID/公证与 Android 正式签名后再对外分发。
-## 8. 本轮交付物（2026-11-30）
+
+## 8. 本轮交付物（2026-12-05）
 
 | 产物 | 路径 | 说明 |
 |---|---|---|
-| macOS 安装包 | `mac/build/VoiceRelay-1.1.0.dmg` | Intel / ad-hoc 签名 / UDZO，19 MB，SHA256 `66a2a064cc1677c16c84ef2f71bf1d93871ac1c33405bc30428dff3a5bcf2969` |
-| Android 安装包 | `mobile/voicerelay/build/dist/VoiceRelay-1.1.0.apk` | 通用包 / debug 签名 / 101 MB，SHA256 `3f9636a29226c8265084fba4ed08900e323bde2e5a116b57fb2d680c403e03a3` |
+| macOS 安装包 | `mac/build/VoiceRelay-1.1.0.dmg` | Intel / ad-hoc 签名 / UDZO，约 19.7 MB，SHA256 `f468b63cc99a343ad403dabde38a25686dd571faa32a3bf27f0ce5449e48d739` |
+| Android 安装包 | `mobile/voicerelay/build/dist/VoiceRelay-1.1.0.apk` | 通用包 / debug 签名 / 106 MB，SHA256 `89f1ae024a8c9470134ea46556967de660ced422a861c3c8b7552d1146734a82` |
 | 设计 Token 基准 | `shared/design-tokens.json` | `python3 tools/tokens/verify_tokens.py` 校验两端 |
-| 注入矩阵工具 | `mac` → `swift run vrmatrix` | 只读诊断 / `--inject <bundleId>` 单点注入 |
+| 注入矩阵工具/报告 | `tools/acceptance/inject_matrix.sh` → `docs/verification/inject-matrix-20261205-063557.md` | Chrome 自动；TextEdit 运行时跳过 |
+| 模拟器验收包 | `docs/verification/ACCEPTANCE-2026-12-05.md` | 环境、逐项结果、修复、外部条件 |
 
 验证命令（全部通过）：
 
 ```bash
 python3 tools/tokens/verify_tokens.py
 cd mac && swift test                      # 59 个（含 3 个 TCP 回环 E2E）
-cd mobile/voicerelay && flutter analyze && flutter test   # 22 个
+cd mobile/voicerelay && flutter analyze && flutter test   # 23 个
 ```
 
-安装：Mac 拖入「应用程序」后按 INSTALL.md 授权；手机侧载 APK。两者版本号仍是 1.0.0，但内容为本次全部改动。
+安装：Mac 拖入「应用程序」后按 INSTALL.md 授权；手机侧载 APK。两端版本号统一为 1.1.0。
+
+## 9. 2026-12-05 模拟器 + Mac 端到端验收
+
+详见 [ACCEPTANCE-2026-12-05](verification/ACCEPTANCE-2026-12-05.md)。已完成：配对/重启免码重连、Opus 与 PCM16 兜底、真实语音识别、TextEdit AX 注入、Chrome Unicode 注入、确认模式编辑发送、快捷短语、双向剪贴板、历史重发、Mac 撤销/回车/App 切换（含状态刷新）、屏幕共享认证与暂停/停止、前台服务与常驻通知。
+
+本轮修复：手机 `mid` 持久化（重连失效）、屏幕通道 mid 复用（认证超时）、`⌘Tab` 后延迟推 STATE（状态滞后）、Opus 编码器重连复用（偶发 PCM16）。
+
+仍需外部条件：macOS 屏幕录制权限（画面）、模拟器麦克风宿主授权、AI Key、BLE 硬件、微信/飞书等特定 App、iOS 与签名公证。

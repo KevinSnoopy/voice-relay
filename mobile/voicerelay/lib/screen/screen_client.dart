@@ -84,11 +84,13 @@ class ScreenClient extends ChangeNotifier {
     required this.host,
     required this.port,
     required this.code,
+    this.mid,
   });
 
   final String host;
   final int port;
   final String code;
+  final String? mid;
 
   final List<ScreenWindow> windows = <ScreenWindow>[];
   final Map<int, Uint8List> thumbnails = <int, Uint8List>{};
@@ -123,7 +125,9 @@ class ScreenClient extends ChangeNotifier {
       cancelOnError: true,
     );
 
-    _mid = 'flutter-screen-${DateTime.now().millisecondsSinceEpoch.toRadixString(16)}';
+    // Reuse the paired device mid: the Mac authenticates the screen channel
+    // against the long-term key stored for that mid, not the rotated code.
+    _mid = mid ?? 'flutter-screen-${DateTime.now().millisecondsSinceEpoch.toRadixString(16)}';
     _send(<String, dynamic>{
       'op': 'hello',
       'v': 1,

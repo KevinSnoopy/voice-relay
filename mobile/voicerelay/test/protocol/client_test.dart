@@ -63,6 +63,17 @@ void main() {
     expect(result.mode, 'polish');
   });
 
+  test('a persisted mid is reused so saved Macs keep their device key', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机', mid: 'flutter-stable');
+      async.flushMicrotasks();
+      expect(client.isConnected, isTrue);
+      expect(transport.lastHello?['mid'], 'flutter-stable');
+    });
+  });
+
   test('stopStream sends mode and confirm flag; injectText sends 0x10 command', () {
     fakeAsync((async) {
       final transport = _FakeTransport(respondToPing: true);
@@ -231,6 +242,7 @@ class _FakeTransport implements RelayTransport {
   List<int>? lastStreamStop;
   List<int>? lastCommandArgs;
   int? lastCommandSubtype;
+  Map<String, dynamic>? lastHello;
 
   @override
   Stream<List<int>> get incoming => _incoming.stream;
@@ -245,6 +257,7 @@ class _FakeTransport implements RelayTransport {
     for (final frame in _decoder.add(bytes)) {
       switch (frame.type) {
         case MsgType.hello:
+          lastHello = decodeJson(frame.payload);
           _incoming.add(Frame(
             type: MsgType.helloAck,
             payload: encodeJson(<String, dynamic>{

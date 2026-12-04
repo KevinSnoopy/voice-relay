@@ -44,7 +44,7 @@
 | 发现 | ✅ 源码 | `multicast_dns` 扫描 `_voicerelay._tcp`；二维码扫描（`mobile_scanner`） |
 | 录音 | ✅ 源码 | `record` 插件，PCM16/16 kHz/单声道；优先用 `opus_flutter` + `opus_dart` 在手机上编码 40 ms Opus 包（约 16–30 kbps），编码器不可用时自动回落 PCM16，状态栏显示当前编码 |
 | 界面 | ✅ 源码 | 已连接外壳：底部 4 Tab（输入/历史/设备/设置）；输入（按住说话/电平/实时预览/最近文本/失败原因/输入模式/确认后发送/快捷短语/可折叠 Mac 快捷控制）、识别结果确认卡、历史（复制/重新输入）、设备（当前 + 已保存的 Mac）、设置（连接/识别/文本处理/隐私/剪贴板）、屏幕预览（暂停/触控板/窗口切换/后台恢复）、Android 快速设置磁贴、通知栏状态（连接/收音/识别/待确认）、桌面小组件（静态入口） |
-| 编译验证 | ✅ | `flutter analyze` 无问题；22 个协议/心跳/确认模式/预览/设备列表/版本协商/四 Tab/通知通道测试通过；Android debug APK 构建成功；真机/iOS 未验 |
+| 编译验证 | ✅ | `flutter analyze` 无问题；23 个协议/心跳/确认模式/预览/设备列表/版本协商/四 Tab/通知通道 + 稳定 mid 测试通过；Android debug APK 构建成功；真机/iOS 未验 |
 | 应用图标 | ✅ | 母版 `tools/icons/render_icon.swift`（Swift + CoreGraphics 矢量绘制）；Android 旧版 PNG（48→192）+ API 26 自适应图标（前景 108→432 + 渐变背景）；iOS `AppIcon.appiconset` 15 档（20→1024），actool 编译通过 |
 
 ## 2. 怎么跑
@@ -100,7 +100,7 @@ S1 关注项：
 | 8 s 以内音频推理 | 279–313 ms（5.3 s 音频），RTF ≈ 0.05–0.06 |
 | 端到端（松手 → RESULT） | 282–377 ms（不含人工授权/注入耗时） |
 | 中文结果 | 「把第三段的标题改短一点，下面两行跟上节奏。」「周五下午两点前把方案发我，有问题随时找我。」均逐字正确 |
-| 单元测试 | Mac 59 个通过（含 3 个 TCP 回环端到端：HELLO→AUTH→AUDIO→RESULT、确认模式 + `CMD 0x10` 注入、错误配对码拒绝）；其余覆盖帧、认证、PCM、指令、剪贴板策略、文本管线、场景路由、语音命令、配对轮换、模型校验、屏幕隐私与触控策略、版本比较、IME 未确认语义。Flutter 22 个协议/心跳/确认模式/实时预览/设备列表/版本协商/四 Tab/通知通道测试通过 |
+| 单元测试 | Mac 59 个通过（含 3 个 TCP 回环端到端：HELLO→AUTH→AUDIO→RESULT、确认模式 + `CMD 0x10` 注入、错误配对码拒绝）；其余覆盖帧、认证、PCM、指令、剪贴板策略、文本管线、场景路由、语音命令、配对轮换、模型校验、屏幕隐私与触控策略、版本比较、IME 未确认语义。Flutter 23 个协议/心跳/确认模式/实时预览/设备列表/版本协商/四 Tab/通知通道 + 稳定 mid 测试通过 |
 | 注入 | 默认只走 AX/Unicode 直接写入；成功必须回读确认，失败显示「未送达」且不静默复制。当前辅助功能已授权，S3 矩阵仍未完成 |
 | 注入矩阵工具 | `vrmatrix` 只读诊断可用；单点实测：TextEdit `path=ax`、`verified=true`、165 ms（2026-11-30）；Chrome（隔离 profile，`data:` 页面文本框）`path=unicode`、`verified=true`、`focusStable=true`、143 ms；VS Code（隔离 user-data-dir，临时文件编辑器）`path=unicode`、`verified=true`、174 ms；Xcode（临时 .swift 文件，测后退出）`path=ax`、`verified=true`、203 ms（均为 2026-12-02，Electron 需 AX 手动开启 + 约 1.2 s 建树）。其余 App 见文档矩阵。自动化子集：`tools/acceptance/inject_matrix.sh`（Chrome+TextEdit 自动，VS Code 手动），报告在 `docs/verification/` |
 | 发布打包 | ✅ 2026-11-30 本机 `package-dmg.sh` 生成 `VoiceRelay-1.1.0.dmg`（Intel、ad-hoc 签名、19 MB，SHA256 `66a2a064…5bcf2969`）；Android release APK 同步构建成功（SHA256 `3f9636a2…403e03a3`） |
@@ -149,3 +149,20 @@ tools/icons/            应用图标：render_icon.swift（矢量母版）+ buil
 4. 在 Mac 设置里配置 OpenAI 兼容端点，验证各 AI 模式的质量与回落路径。
 5. 安装 BlackHole 2ch，跑 S5；开蓝牙跑 S4，确认 10 分钟不积压。
 6. S2 公司网络按文档验证 Bonjour / 单播 / BLE 三项。
+
+## 7. 2026-12-05 模拟器 + Mac 端到端验收
+
+完整记录见 [ACCEPTANCE-2026-12-05](verification/ACCEPTANCE-2026-12-05.md)。环境：Android Emulator API 36.1（x86_64）+ Intel Mac，`adb reverse` 映射 8787/8788。
+
+实测通过：配对（配对码一次性轮换）、重启后免码重连、Opus 音频 58 包与 PCM16 兜底、`vrphone` 真实语音逐字识别（21 字 / ASR 366 ms）、TextEdit AX 注入（verified / 140 ms）、确认模式编辑后 `CMD 0x10`、快捷短语、双向剪贴板、历史重发、撤销/回车/上下 App 切换（状态同步）、屏幕共享认证与暂停/停止、前台服务与常驻通知、Chrome Unicode 注入（160 ms）。
+
+本轮修复的真实缺陷：
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| App 重启或配对码轮换后“已保存的 Mac”连不上（`auth_failed`） | 手机 `mid` 每次连接按时间戳重生，Mac 按 mid 查长期密钥失败 | `AppState` 持久化 `deviceMid`，`VoiceRelayClient.connect/connectWith` 接收并复用 |
+| 屏幕共享认证超时（手机等 `auth_ok` 8 s） | 屏幕通道用随机 `flutter-screen-<ts>` mid，Mac 查不到设备密钥 | `ScreenClient` 复用 `deviceMid`，预览卡透传 |
+| 切换 App 后手机“当前 App”仍显示旧应用 | `⌘Tab` 异步完成，Mac 立即读取前台 | `nextApp/previousApp` 延迟 450 ms 推 `STATE` |
+| 重连后偶发回落 PCM16 | `close()` 销毁 Opus 编码器，重连重建偶发失败 | 关闭时仅 `reset()` 清帧、保留编码器 |
+
+未完成（外部条件）：屏幕录制 TCC（画面黑底）、模拟器麦克风宿主授权（收音多为静音，识别质量用 `vrphone` 同协议验证）、AI Key、BLE 硬件、微信/飞书等特定 App、iOS 与签名公证。

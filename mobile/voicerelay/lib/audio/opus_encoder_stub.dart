@@ -11,4 +11,6 @@ class OpusFrameEncoder {
   void flush(void Function(List<int> packet) emit) {}
 
   void destroy() {}
+
+  void reset() {}
 }

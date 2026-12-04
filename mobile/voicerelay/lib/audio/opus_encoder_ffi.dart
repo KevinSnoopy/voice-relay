@@ -50,6 +50,12 @@ class OpusFrameEncoder {
     emit(encoder.encode(input: _toInt16(frame)));
   }
 
+  /// Drops buffered samples between sessions while keeping the encoder alive;
+  /// recreating libopus on every reconnect was occasionally failing.
+  void reset() {
+    _pending.clear();
+  }
+
   void destroy() {
     _pending.clear();
     _encoder?.destroy();

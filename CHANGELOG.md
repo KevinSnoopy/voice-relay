@@ -2,6 +2,19 @@
 
 本项目从 v1.0.0 开始对外开源。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased] - 2026-12-05
+
+### Fixed
+
+- 手机保存的 Mac 在 App 重启或配对码轮换后无法重连：`mid` 改为首次启动生成并持久化，连接与蓝牙连接统一复用；新增稳定 mid 回归测试（Flutter 23 个）。
+- 屏幕共享认证超时：屏幕通道复用设备 `mid`，Mac 能命中长期密钥，认证/暂停/继续/停止在模拟器实测通过。
+- 手机「上一个/下一个 App」后「当前 App」不刷新：Mac 在 `⌘Tab` 落定后延迟 450 ms 再推 `STATE`。
+- 重连后偶发回落 PCM16：关闭连接只清空 Opus 残留帧、保留编码器，断开重连实测保持 OPUS。
+
+### Added
+
+- `docs/verification/ACCEPTANCE-2026-12-05.md`：Android 模拟器 + Mac 端到端验收记录（逐项证据、修复、外部条件、产物哈希）。
+
 ## [1.1.0] - 2026-12-02
 
 ### Changed

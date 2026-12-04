@@ -675,6 +675,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       code: state.code,
                       macName: state.macName,
                       enabled: state.transportLabel != '蓝牙',
+                      mid: state.deviceMid,
                     ),
                     const SizedBox(height: 10),
                   ],

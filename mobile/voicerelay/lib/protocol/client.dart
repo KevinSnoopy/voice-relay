@@ -116,10 +116,11 @@ class VoiceRelayClient {
     required int port,
     required String code,
     required String name,
+    String? mid,
   }) async {
     final transport = TcpTransport(host: host, port: port);
     await transport.connect();
-    await connectWith(transport, code: code, name: name, label: '局域网');
+    await connectWith(transport, code: code, name: name, label: '局域网', mid: mid);
   }
 
   /// Protocol negotiation: an older Mac may omit `v`; a mismatched value means
@@ -135,11 +136,14 @@ class VoiceRelayClient {
     required String code,
     required String name,
     String label = '传输',
+    String? mid,
   }) async {
     await close();
     _transport = transport;
     transportName = label;
-    _mid = 'flutter-${_now().millisecondsSinceEpoch.toRadixString(16)}';
+    // A stable mid lets the Mac match the long-term device key after restarts;
+    // without it every launch looks like a new device and saved Macs stop working.
+    _mid = mid ?? 'flutter-${_now().millisecondsSinceEpoch.toRadixString(16)}';
     _subscription = transport.incoming.listen(
       _onData,
       onError: (Object error) => _fail('连接出错：$error'),
@@ -203,8 +207,7 @@ class VoiceRelayClient {
     _inbox.clear();
     _decoder.reset();
     _pcm.clear();
-    _opus.destroy();
-    _opusReady = false;
+    _opus.reset();
   }
 
   void startStream({bool livePreview = false}) {

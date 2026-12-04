@@ -841,10 +841,10 @@ public final class RelayServer {
             if result.ok { sendState(to: client) }
         case .nextApp:
             result = controller.switchToAdjacentApp(backwards: false)
-            if result.ok { sendState(to: client) }
+            if result.ok { sendStateSoon(to: client) }
         case .previousApp:
             result = controller.switchToAdjacentApp(backwards: true)
-            if result.ok { sendState(to: client) }
+            if result.ok { sendStateSoon(to: client) }
         case .nextWindow:
             result = controller.switchToNextWindow()
             if result.ok { sendState(to: client) }
@@ -987,6 +987,13 @@ public final class RelayServer {
             editable: target.editable
         )
         sendJSON(state, type: .state, to: client)
+    }
+
+    /// ⌘Tab activation completes asynchronously; read the front app once it settles.
+    private func sendStateSoon(to client: Client, after delay: TimeInterval = 0.45) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.sendState(to: client)
+        }
     }
 
     private func sendAck(_ client: Client, sub: UInt8, result: CommandResult) {
