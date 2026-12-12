@@ -3,6 +3,13 @@ import Foundation
 public enum RelayProtocol {
     /// Legacy/default screen-control port offset from the voice control port.
     public static let screenPortOffset = 1
+    public static let minimumScreenPort = 1024
+    public static let maximumPort = 65535
+
+    public static func screenPort(forControlPort port: Int) -> Int {
+        let controlPort = min(maximumPort, max(1, port))
+        return min(maximumPort, max(minimumScreenPort, controlPort + screenPortOffset))
+    }
 }
 
 public enum MessageType: UInt8, Sendable, CaseIterable {

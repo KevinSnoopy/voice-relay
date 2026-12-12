@@ -148,7 +148,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
         prefsBox.value = Self.screenPreferences(from: loaded)
         self.screenPrefsBox = prefsBox
         let log = RelayLog.shared
-        self.server = RelayServer(
+        let relayServer = RelayServer(
             settings: loaded,
             asr: holder,
             pairing: pairing,
@@ -156,12 +156,13 @@ final class AppState: ObservableObject, RelayServerDelegate {
             devices: devices,
             tlsIdentity: tlsIdentity
         )
+        self.server = relayServer
         server.delegate = self
         if tlsIdentity == nil {
             log.event("tls_identity_failed", [:])
         }
         pairedDevices = devices.all
-        let screenPort = UInt16(min(65535, max(1024, loaded.port + RelayProtocol.screenPortOffset)))
+        let screenPort = UInt16(relayServer.screenPort)
         self.screenServer = ScreenShareServer(port: screenPort, pairing: pairing, devices: devices, log: log, preferences: { prefsBox.value })
         screenServer?.onActiveChange = { [weak self] active in
             DispatchQueue.main.async {

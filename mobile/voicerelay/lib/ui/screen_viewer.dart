@@ -13,12 +13,14 @@ class ScreenViewerPage extends StatefulWidget {
     required this.host,
     required this.port,
     required this.code,
+    this.deviceId,
     required this.macName,
   });
 
   final String host;
   final int port;
   final String code;
+  final String? deviceId;
   final String macName;
 
   @override
@@ -37,7 +39,7 @@ class _ScreenViewerPageState extends State<ScreenViewerPage> {
   @override
   void initState() {
     super.initState();
-    _client = ScreenClient(host: widget.host, port: widget.port + 1, code: widget.code);
+    _client = ScreenClient(host: widget.host, port: widget.port + 1, code: widget.code, deviceId: widget.deviceId);
     _client.addListener(_onClient);
     _bootstrap();
     _hideTimer = Timer(const Duration(seconds: 4), () {
@@ -196,9 +198,7 @@ class _ScreenViewerPageState extends State<ScreenViewerPage> {
   @override
   Widget build(BuildContext context) {
     final state = _client.state;
-    final title = state?.title?.isNotEmpty == true
-        ? state!.title!
-        : (state?.app?.isNotEmpty == true ? state!.app! : widget.macName);
+    final title = state?.title?.isNotEmpty == true ? state!.title! : (state?.app?.isNotEmpty == true ? state!.app! : widget.macName);
     final follow = state?.follow ?? true;
     return PopScope(
       canPop: false,
@@ -326,7 +326,8 @@ class _TopBar extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                Text(title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
                 const Text('只看不控 · 屏幕共享', style: TextStyle(color: VRTokens.screenTextMuted, fontSize: 10)),
               ],
             ),

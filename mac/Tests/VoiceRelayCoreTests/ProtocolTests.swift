@@ -108,6 +108,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(decoded, result)
     }
 
+    func testScreenPortIsClampedToValidRange() {
+        XCTAssertEqual(RelayProtocol.screenPort(forControlPort: 8787), 8788)
+        XCTAssertEqual(RelayProtocol.screenPort(forControlPort: 80), 1024)
+        XCTAssertEqual(RelayProtocol.screenPort(forControlPort: 65535), 65535)
+        XCTAssertEqual(RelayProtocol.screenPort(forControlPort: 70000), 65535)
+    }
+
     func testRequestCorrelationFieldsAreOptionalAndRoundTrip() throws {
         let legacyStop = try JSONMessage.decode(StreamStopMessage.self, from: Data("{\"n\":2}".utf8))
         XCTAssertNil(legacyStop.requestId)

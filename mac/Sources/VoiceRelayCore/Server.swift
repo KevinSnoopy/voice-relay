@@ -133,6 +133,7 @@ public final class RelayServer {
         sourceClassifier: ((String) -> Bool)? = nil
     ) {
         self.settings = settings
+        self.screenPort = RelayProtocol.screenPort(forControlPort: settings.port)
         self.asr = asr
         self.pairing = pairing
         self.log = log
@@ -199,6 +200,7 @@ public final class RelayServer {
     public var tlsFingerprint: String? { tlsIdentity?.fingerprint }
     public var legacyPort: Int { snapshotSettings().legacyPort }
     public var port: Int { snapshotSettings().port }
+    public let screenPort: Int
 
     /// Applies settings changed from the menu bar without dropping connections.
     /// Ports still require a restart; the remote-access gate takes effect now.
@@ -565,7 +567,7 @@ public final class RelayServer {
             model: asr.state == .ready ? "已加载" : "未加载",
             auth: hello.v >= 2 ? "sig" : nil,
             requestIds: true,
-            screenPort: Int(snapshotSettings().port) + RelayProtocol.screenPortOffset
+            screenPort: screenPort
         )
         sendJSON(ack, type: .helloAck, to: client)
         log.event("hello", ["client": hello.client, "name": hello.name, "v": hello.v, "source": client.source])

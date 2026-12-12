@@ -98,6 +98,7 @@ class VoiceRelayClient {
   /// New Macs advertise the actual port in HELLO_ACK.screenPort.
   // Keep in sync with RelayProtocol.screenPortOffset on macOS.
   static const int legacyScreenPortOffset = 1;
+  static const int audioOverflowErrorCode = 0x21;
   static const int maxBufferedFrames = 64;
 
   VoiceRelayClient({DateTime Function()? now}) : _now = now ?? DateTime.now;
@@ -408,7 +409,7 @@ class VoiceRelayClient {
       final frame = await _waitFor(
         MsgType.result,
         const Duration(seconds: 25),
-        failOnError: false,
+        ignoreAudioOverflow: true,
         cancellation: cancel.future,
         matches: !_requestIdsSupported ? null : (frame) => _jsonField(frame, 'requestId') == requestId,
       );
@@ -465,7 +466,7 @@ class VoiceRelayClient {
     final frame = await _waitFor(
       MsgType.commandAck,
       timeout,
-      failOnError: false,
+      ignoreAudioOverflow: true,
       matches: (frame) {
         final jsonSubtype = _jsonField(frame, 'sub');
         if (jsonSubtype is! num || jsonSubtype.toInt() != subtype) {
@@ -496,6 +497,7 @@ class VoiceRelayClient {
     MsgType type,
     Duration timeout, {
     bool failOnError = true,
+    bool ignoreAudioOverflow = false,
     bool Function(Frame frame)? matches,
     Future<void>? cancellation,
   }) {
@@ -504,8 +506,15 @@ class VoiceRelayClient {
     if (existing >= 0) {
       return Future<Frame>.value(_inbox.removeAt(existing));
     }
+    bool isRelevantError(Frame frame) {
+      if (!failOnError || (frame.type != MsgType.error && frame.type != MsgType.pairErr)) {
+        return false;
+      }
+      return !(ignoreAudioOverflow && _jsonField(frame, 'code') == audioOverflowErrorCode);
+    }
+
     if (failOnError) {
-      final errorIndex = _inbox.indexWhere((frame) => frame.type == MsgType.error || frame.type == MsgType.pairErr);
+      final errorIndex = _inbox.indexWhere(isRelevantError);
       if (errorIndex >= 0) {
         return Future<Frame>.error(_errorFromFrame(_inbox.removeAt(errorIndex)));
       }
@@ -525,7 +534,7 @@ class VoiceRelayClient {
     }
     subscription = _frames.stream.listen((frame) {
       if (completer.isCompleted) return;
-      final isError = failOnError && (frame.type == MsgType.error || frame.type == MsgType.pairErr);
+      final isError = isRelevantError(frame);
       // Broadcast delivery reaches every waiter synchronously. Only the first
       // waiter may claim a queued response; otherwise two legacy same-subtype
       // commands can both complete from one ack.

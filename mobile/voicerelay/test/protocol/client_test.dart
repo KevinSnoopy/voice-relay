@@ -142,12 +142,14 @@ void main() {
 
       RelayResult? result;
       Object? failure;
-      client.stopStream().then((value) => result = value, onError: (Object error) => failure = error);
+      client.stopStream().then((value) => result = value, onError: (Object error) {
+        failure = error;
+      });
       async.flushMicrotasks();
 
       transport.emit(Frame(
         type: MsgType.error,
-        payload: encodeJson(<String, dynamic>{'code': 0x201, 'message': '音频缓冲已溢出'}),
+        payload: encodeJson(<String, dynamic>{'code': 0x21, 'message': '音频缓冲已溢出'}),
       ).encode());
       async.flushMicrotasks();
       expect(failure, isNull);
@@ -156,6 +158,47 @@ void main() {
       async.flushMicrotasks();
       expect(failure, isNull);
       expect(result?.text, '正常结果');
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('a fatal command error fails fast while audio overflow is ignored', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true, autoAck: false);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      Object? overflowFailure;
+      Map<String, dynamic>? ack;
+      client.sendCommand(CommandSubtype.cancel).then((value) => ack = value, onError: (Object error) {
+        overflowFailure = error;
+      });
+      async.flushMicrotasks();
+      transport.emit(Frame(
+        type: MsgType.error,
+        payload: encodeJson(<String, dynamic>{'code': 0x21, 'message': '音频缓冲已溢出'}),
+      ).encode());
+      async.flushMicrotasks();
+      expect(overflowFailure, isNull);
+
+      transport.emitAck(CommandSubtype.cancel, 1);
+      async.flushMicrotasks();
+      expect(ack, isNotNull);
+
+      Object? fatalFailure;
+      client.sendCommand(CommandSubtype.cancel).then((_) {}, onError: (Object error) {
+        fatalFailure = error;
+      });
+      async.flushMicrotasks();
+      transport.emit(Frame(
+        type: MsgType.error,
+        payload: encodeJson(<String, dynamic>{'code': 0x22, 'message': '消息过大'}),
+      ).encode());
+      async.flushMicrotasks();
+      expect(fatalFailure, isA<RelayException>());
 
       client.close();
       async.flushMicrotasks();
