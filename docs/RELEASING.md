@@ -25,13 +25,15 @@ VERSION=1.0.0 BUILD_NUMBER=1 ./scripts/package-dmg.sh
 1. `swift build -c release`
 2. 组装 `VoiceRelay.app`，拷入 `libsherpa-onnx-c-api.dylib`、`libonnxruntime.dylib`、`WebRTC.framework`
 3. 写入带版本号的 `Info.plist`
-4. 签名（默认 ad-hoc，可用 `CODESIGN_IDENTITY` 覆盖）
+4. 签名（自动选用钥匙串里第一张可用证书；无证书时回退 ad-hoc，可用 `CODESIGN_IDENTITY` 覆盖）
 5. 用 `hdiutil` 生成压缩 DMG，并打印 SHA-256
 
 **签名与公证**
 
-- 没有证书时用 ad-hoc（`-`）。用户首次打开需要右键 → 打开。
+- 本地开发务必用固定的 Apple Development 证书：辅助功能、屏幕录制等 TCC 授权绑定代码签名，ad-hoc 签名每次构建都会变，系统设置里显示已授权但 App 仍检测为未授权。
+- 需要临时出无签名包时显式传 `CODESIGN_IDENTITY=-`；这种包首次打开需要右键 → 打开。
 - 有 Apple Development 证书只能本机/团队测试，跨机器仍会被 Gatekeeper 拦。
+- 更换签名后旧 Keychain 配对密钥会触发一次钥匙串访问确认；若 App 启动卡住，先允许访问，或删除 `com.voicerelay.pairing` 下的 `paired-device-keys` 后重新配对。
 - 正式分发建议 Developer ID：
 
   ```bash

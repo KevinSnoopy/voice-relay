@@ -4,15 +4,19 @@
 #   ./scripts/package-dmg.sh            # uses VERSION=1.0.0
 #   VERSION=1.1.0 ./scripts/package-dmg.sh
 #
-# Set CODESIGN_IDENTITY to a Developer ID / Apple Development identity if you
-# have one; otherwise the app is ad-hoc signed (works locally, but macOS will
-# ask the user to confirm the first launch).
+# The first available codesigning identity is used automatically (for local
+# builds that is usually Apple Development), so TCC grants for Accessibility
+# and Screen Recording survive rebuilds. With no identity it falls back to
+# ad-hoc; set CODESIGN_IDENTITY=- to force ad-hoc explicitly.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VERSION="${VERSION:-1.0.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+if [ -z "${CODESIGN_IDENTITY:-}" ]; then
+  CODESIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(.*\)"/\1/p' | head -1)"
+  CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+fi
 export VERSION BUILD_NUMBER CODESIGN_IDENTITY
 
 ./scripts/build-app.sh release

@@ -95,6 +95,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
     private let switchHUD = SwitchHudController()
     var onboardingWindow: OnboardingWindowController?
     private var permissionTimer: Timer?
+    private var lastPermissionSnapshot: [String: String] = [:]
     private var started = false
     private var installer: ModelInstaller?
     private var terminateObserver: NSObjectProtocol?
@@ -362,6 +363,11 @@ final class AppState: ObservableObject, RelayServerDelegate {
             "bluetooth": Permissions.bluetooth,
             "screen_recording": Permissions.screenRecording,
         ]
+        let snapshot = permissions.mapValues(\.rawValue)
+        if snapshot != lastPermissionSnapshot {
+            lastPermissionSnapshot = snapshot
+            RelayLog.shared.event("permissions", snapshot)
+        }
     }
 
     func rotatePairingCode() {
