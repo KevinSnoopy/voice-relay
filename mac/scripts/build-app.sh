@@ -83,6 +83,10 @@ fi
 if [ -n "$IDENTITY" ]; then
   echo "==> codesign: $IDENTITY"
   codesign --force --deep --sign "$IDENTITY" "$APP"
+  if ! codesign -dv --verbose=2 "$APP" 2>&1 | grep -q '^Authority='; then
+    echo "error: app is ad-hoc signed; TCC grants will not persist" >&2
+    exit 1
+  fi
 else
   echo "==> codesign: ad-hoc (no identity found)"
   codesign --force --deep --sign - "$APP"
