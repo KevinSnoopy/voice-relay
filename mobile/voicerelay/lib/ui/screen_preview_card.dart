@@ -577,9 +577,9 @@ class _CompactIdleCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: vrSurface,
+        color: vrSurfaceOf(context),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: vrBorder),
+        border: Border.all(color: vrBorderOf(context)),
       ),
       child: Row(
         children: [
@@ -598,9 +598,9 @@ class _CompactIdleCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
+                Text(
                   '屏幕共享',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: vrInk),
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: vrInkOf(context)),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -613,7 +613,7 @@ class _CompactIdleCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 10,
-                    color: hasError ? vrRecording : vrMuted,
+                    color: hasError ? vrRecording : vrMutedOf(context),
                   ),
                 ),
               ],

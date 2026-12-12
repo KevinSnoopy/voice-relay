@@ -21,7 +21,9 @@ class VoiceRelayApp extends StatelessWidget {
     return MaterialApp(
       title: '语音遥控',
       debugShowCheckedModeBanner: false,
-      theme: buildTheme(),
+      theme: buildTheme(brightness: Brightness.light),
+      darkTheme: buildTheme(brightness: Brightness.dark),
+      themeMode: ThemeMode.system,
       home: AnimatedBuilder(
         animation: state,
         builder: (context, _) => RootScreen(state: state),

@@ -16,6 +16,14 @@ public enum MessageType: UInt8, Sendable, CaseIterable {
     case error = 0xD
     case ping = 0xE
     case pong = 0xF
+    /// v2 messages use the documented logical types 0x10–0x12. The v1 frame
+    /// header only has four type bits, so these travel as type 0 with the
+    /// logical type as the first payload byte. v1 frames stay byte-identical.
+    case pair = 0x10
+    case pairOK = 0x11
+    case pairErr = 0x12
+
+    var isExtended: Bool { rawValue > 0x0F }
 }
 
 public enum WireError: Error, CustomStringConvertible, Equatable {
@@ -45,19 +53,26 @@ public struct Frame: Equatable, Sendable {
 
     public init(type: MessageType, payload: Data = Data(), flags: UInt8 = 0, seq: UInt8 = 0) {
         self.type = type
-        self.payload = payload
+        // Extended types spend one payload byte on the logical type, so their
+        // logical payload limit is one byte smaller. Truncating here keeps
+        // every encoded frame decodable instead of writing a length that the
+        // decoder rejects (or wraps).
+        let limit = type.isExtended ? Self.maxPayload - 1 : Self.maxPayload
+        self.payload = payload.count > limit ? Data(payload.prefix(limit)) : payload
         self.flags = flags & 0x03
         self.seq = seq & 0x3F
     }
 
     public func encoded() -> Data {
-        var out = Data(capacity: payload.count + 4)
-        out.append((Frame.version << 4) | (type.rawValue & 0x0F))
+        let body = type.isExtended ? Data([type.rawValue]) + payload : payload
+        var out = Data(capacity: body.count + 4)
+        let typeBits: UInt8 = type.isExtended ? 0 : (type.rawValue & 0x0F)
+        out.append((Frame.version << 4) | typeBits)
         out.append(((flags & 0x03) << 6) | (seq & 0x3F))
-        let length = UInt16(payload.count)
+        let length = UInt16(body.count)
         out.append(UInt8(length & 0xFF))
         out.append(UInt8((length >> 8) & 0xFF))
-        out.append(payload)
+        out.append(body)
         return out
     }
 }
@@ -80,16 +95,29 @@ public struct FrameDecoder {
             let version = b0 >> 4
             guard version == Frame.version else { throw WireError.badVersion(version) }
             let typeRaw = b0 & 0x0F
-            guard let type = MessageType(rawValue: typeRaw) else { throw WireError.unknownType(typeRaw) }
             let length = Int(buffer[start + 2]) | (Int(buffer[start + 3]) << 8)
             guard length <= Frame.maxPayload else { throw WireError.payloadTooLarge(length) }
             let total = 4 + length
             guard buffer.count >= total else { break }
-            let payload = buffer.subdata(in: (start + 4)..<(start + total))
+            var payload = buffer.subdata(in: (start + 4)..<(start + total))
+            let logicalRaw: UInt8
+            if typeRaw == 0 {
+                guard let first = payload.first else { throw WireError.unknownType(0) }
+                logicalRaw = first
+                payload = payload.dropFirst()
+            } else {
+                logicalRaw = typeRaw
+            }
+            guard let type = MessageType(rawValue: logicalRaw) else { throw WireError.unknownType(logicalRaw) }
             let flags = (b1 >> 6) & 0x03
             let seq = b1 & 0x3F
             frames.append(Frame(type: type, payload: payload, flags: flags, seq: seq))
             buffer.removeFirst(total)
+        }
+        // A peer cannot make the decoder retain an unbounded partial frame: the
+        // declared length is already capped, so anything larger is malformed.
+        if buffer.count > 4 + Frame.maxPayload {
+            throw WireError.payloadTooLarge(buffer.count)
         }
         return frames
     }

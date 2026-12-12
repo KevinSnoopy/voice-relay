@@ -8,6 +8,7 @@ struct PopoverView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.openWindow) private var openWindow
     @State private var showQR = false
+    @State private var showDetails = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,8 +18,11 @@ struct PopoverView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                     Text("需要辅助功能权限才能直接写入光标")
                     Spacer()
-                    Button("去授权") { state.requestAccessibility() }
-                        .buttonStyle(.link)
+                    Button("去修复") {
+                        state.openPermissions()
+                        openWindow(id: "settings")
+                    }
+                    .buttonStyle(.link)
                 }
                 .font(.system(size: 10))
                 .foregroundStyle(Color.orange)
@@ -27,34 +31,9 @@ struct PopoverView: View {
                 .background(Color.orange.opacity(0.08))
             }
             levelArea
-            HStack(spacing: 6) {
-                Image(systemName: "wand.and.stars")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Text("AI 文本处理")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(state.aiStatusLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(state.aiKeyPresent ? Color.accentColor : .secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
-            HStack(spacing: 6) {
-                Image(systemName: "rectangle.on.rectangle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Text("屏幕共享")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(state.screenSharing ? "运行中" : "未开启")
-                    .font(.system(size: 11))
-                    .foregroundStyle(state.screenSharing ? Color.accentColor : .secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
+            // v1.1: two fixed summary rows collapse into one tappable line;
+            // details expand on demand to keep the popover calm (§04).
+            summaryRow
             Divider()
             content
             Divider()
@@ -65,6 +44,49 @@ struct PopoverView: View {
         .sheet(isPresented: $showQR) {
             PairingSheet().environmentObject(state)
         }
+    }
+
+    private var summaryRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showDetails.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.\(showDetails ? "up" : "down")")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("运行状态")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(state.screenSharing ? "屏幕共享中" : "就绪")
+                        .font(.system(size: 11))
+                        .foregroundStyle(state.screenSharing ? Color.accentColor : .secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if showDetails {
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.stars").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text("AI 文本处理").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(state.aiStatusLabel)
+                        .font(.system(size: 11))
+                        .foregroundStyle(state.aiKeyPresent ? Color.accentColor : .secondary)
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text("屏幕共享").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(state.screenSharing ? "运行中" : "未开启")
+                        .font(.system(size: 11))
+                        .foregroundStyle(state.screenSharing ? Color.accentColor : .secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
     }
 
     private var header: some View {
@@ -251,7 +273,7 @@ struct PairingSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Text("扫码配对")
                 .font(.system(size: 15, weight: .semibold))
             if let image = state.qrImage() {
@@ -265,22 +287,32 @@ struct PairingSheet: View {
                     .frame(width: 230, height: 230)
                     .overlay(Text("二维码不可用").foregroundStyle(.secondary))
             }
-            Text("\(state.pairingHost):\(state.settings.port)")
-                .font(.system(size: 11, design: .monospaced))
+            VStack(spacing: 2) {
+                ForEach(state.pairingHosts, id: \.self) { address in
+                    Text(address)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("证书指纹 \(state.tlsFingerprintDisplay)")
+                .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             HStack(spacing: 12) {
                 Text(state.pairingCode)
                     .font(.system(size: 20, weight: .semibold, design: .monospaced))
                 Button("复制配对码") { state.copy(state.pairingCode) }
             }
-            Text("二维码 120 秒内有效，已建立的连接不受影响。")
+            Text("新版 App 扫码即可，二维码 120 秒内有效且只能登记一台手机。旧版 App 用 \(state.legacyPairingAddress) + 配对码（仅局域网）。")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
             Button("关闭") { dismiss() }
                 .keyboardShortcut(.defaultAction)
         }
         .padding(24)
-        .frame(width: 320)
+        .frame(width: 360)
+        .onAppear { state.beginPairing() }
     }
 }
 
@@ -303,7 +335,7 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("总览")
-                        .font(.system(size: 20, weight: .semibold))
+                        .vrBrandTitle(size: 20)
                     Text("设备和语音服务的运行状态")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -402,18 +434,20 @@ struct DashboardView: View {
 }
 
 enum SettingsSection: String, CaseIterable, Identifiable {
+    case permissions
     case dashboard
     case devices
     case engine
     case ai
-    case history
     case screen
+    case history
     case general
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .permissions: return "权限"
         case .dashboard: return "总览"
         case .devices: return "设备"
         case .engine: return "语音引擎"
@@ -426,6 +460,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .permissions: return "hand.raised.fingers.spread"
         case .dashboard: return "rectangle.grid.2x2"
         case .devices: return "wifi"
         case .engine: return "waveform"
@@ -438,6 +473,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
+    @EnvironmentObject var state: AppState
     @State private var selection: SettingsSection = .dashboard
 
     var body: some View {
@@ -451,6 +487,7 @@ struct SettingsView: View {
         } detail: {
             Group {
                 switch selection {
+                case .permissions: PermissionsSettingsView()
                 case .dashboard: DashboardView()
                 case .devices: ConnectionSettingsView()
                 case .engine: EngineSettingsView()
@@ -464,6 +501,23 @@ struct SettingsView: View {
         }
         .frame(width: 760, height: 560)
         .padding(.top, 4)
+        .onAppear {
+            // First-launch: land on permissions when accessibility is missing.
+            if state.permissions["accessibility"] != .granted {
+                selection = .permissions
+            }
+            consumeJumpIntent()
+        }
+        .onChange(of: state.requestedSettingsSection) { _ in
+            consumeJumpIntent()
+        }
+    }
+
+    private func consumeJumpIntent() {
+        guard let target = state.requestedSettingsSection,
+              let section = SettingsSection(rawValue: target) else { return }
+        selection = section
+        state.requestedSettingsSection = nil
     }
 }
 
@@ -527,20 +581,68 @@ struct ConnectionSettingsView: View {
                 }
             }
             Section("本机") {
-                LabeledContent("监听地址", value: "0.0.0.0:\(state.settings.port)")
+                LabeledContent("TLS 监听", value: "0.0.0.0:\(state.settings.port)")
+                LabeledContent("旧版端口（仅局域网）", value: "\(state.server.legacyPort)")
                 LabeledContent("配对码", value: state.pairingCode)
                 LabeledContent("虚拟声卡", value: state.snapshot.virtualDevice ?? "未检测到")
                 HStack {
                     Button("显示二维码") { showQR = true }
                     Button("重新生成配对码") { state.rotatePairingCode() }
                     Spacer()
-                    Text("新配对码用于新设备；已配对设备仍有效")
+                    Text("新配对码用于旧版设备；已绑定设备仍有效")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
             }
+            Section("公网直连（IPv6）") {
+                Toggle("允许已绑定设备从公网连接", isOn: Binding(
+                    get: { state.settings.remoteAccessEnabled },
+                    set: { state.setRemoteAccess($0) }
+                ))
+                LabeledContent("证书指纹", value: state.tlsFingerprintDisplay)
+                if let gua = state.publicIPv6Address {
+                    LabeledContent("公网 IPv6", value: gua)
+                } else {
+                    Text("当前网络没有公网 IPv6：手机只能在同一个局域网/VPN 内直连。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                }
+                ForEach(state.pairingHosts, id: \.self) { address in
+                    Text(address)
+                        .font(.system(size: 11, design: .monospaced))
+                }
+                Text("关闭时只接受私网来源。公网永远不接受 6 位配对码，只接受已绑定设备的 Ed25519 签名。路由器只开 TCP \(state.settings.port) 到这台 Mac 的 GUA，不要用 DMZ/UPnP。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Section("已绑定设备（v2 签名）") {
+                if state.pairedDevices.isEmpty {
+                    Text("还没有设备。扫码配对后这里会显示公钥指纹。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(state.pairedDevices) { device in
+                    HStack {
+                        Image(systemName: "iphone")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.name)
+                            Text(device.publicKeyFingerprint)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(device.lastSeen.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "未上线")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Button("吊销") { state.revokePairedDevice(device.deviceID) }
+                    }
+                }
+                Text("吊销后该设备下一次 AUTH 立即失败，需要重新扫码。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
             if !state.server.pairing.pairedDeviceIDs.isEmpty {
-                Section("已配对设备") {
+                Section("旧版配对码设备（v1）") {
                     ForEach(state.server.pairing.pairedDeviceIDs, id: \.self) { mid in
                         HStack {
                             Image(systemName: "iphone")
@@ -553,7 +655,7 @@ struct ConnectionSettingsView: View {
                             Button("吊销") { state.revokeDevice(mid) }
                         }
                     }
-                    Text("吊销后该设备需要重新输入配对码。")
+                    Text("v1 只在私网可用；公网来源的 v1 AUTH 会被拒绝。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -578,6 +680,7 @@ struct ConnectionSettingsView: View {
         }
         .formStyle(.grouped)
         .sheet(isPresented: $showQR) { PairingSheet().environmentObject(state) }
+        .onAppear { state.refreshPairedDevices() }
     }
 }
 
@@ -939,9 +1042,8 @@ struct GeneralPane: View {
             Picker("", selection: $tab) {
                 Text("通用").tag(0)
                 Text("按键").tag(1)
-                Text("权限").tag(2)
-                Text("诊断").tag(3)
-                Text("关于").tag(4)
+                Text("诊断").tag(2)
+                Text("关于").tag(3)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -951,9 +1053,8 @@ struct GeneralPane: View {
             Group {
                 switch tab {
                 case 1: KeysSettingsView()
-                case 2: PermissionsSettingsView()
-                case 3: DiagnosticsSettingsView()
-                case 4: AboutView()
+                case 2: DiagnosticsSettingsView()
+                case 3: AboutView()
                 default: GeneralSettingsView()
                 }
             }
@@ -1163,7 +1264,7 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 16) {
             HStack {
-                Text("设置 VoiceRelay").font(.system(size: 18, weight: .semibold))
+                Text("设置 VoiceRelay").vrBrandTitle(size: 18)
                 Spacer()
                 Text("第 \(step + 1) 步 / 共 3 步").font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -1176,8 +1277,11 @@ struct OnboardingView: View {
                         if let image = state.qrImage(scale: 6) {
                             Image(nsImage: image).interpolation(.none).frame(width: 200, height: 200)
                         }
-                        Text("\(state.pairingHost):\(state.settings.port)")
+                        Text(state.pairingHosts.first ?? "\(state.pairingHost):\(state.settings.port)")
                             .font(.system(size: 12, design: .monospaced))
+                        Text("证书指纹 \(state.tlsFingerprintDisplay)")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
                         Text("配对码 \(state.pairingCode)")
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
                         modelRow
@@ -1233,6 +1337,7 @@ struct OnboardingView: View {
         }
         .padding(24)
         .frame(width: 560, height: 400)
+        .onAppear { state.beginPairing() }
     }
 
     private func close() {

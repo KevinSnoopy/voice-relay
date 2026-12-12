@@ -14,30 +14,52 @@
 
 - 服务类型：`_voicerelay._tcp`
 - 主机名：`voicerelay.local`（Bonjour 自动解析，二维码里同时给 IP 兜底）
-- **端口固定 `8787`**：首版不做端口协商，Mac 端监听失败时直接在设置里换端口并重新生成二维码
+- **端口固定 `8787`（TLS/v2）**：Mac 端监听失败时直接在设置里换端口并重新生成二维码。旧版明文通道固定 `8789`，只接受私网来源，永不作为公网入口。
 - 实例名：`VoiceRelay-<设备简称>`（不暴露用户名）
 - TXT 记录：
 
 | Key | 含义 | 示例 |
 |---|---|---|
-| `v` | 协议版本 | `1` |
+| `v` | 协议版本 | `2` |
 | `mid` | Mac 稳定标识（随机生成，非硬件 ID） | `a3f9…` |
-| `port` | 监听端口（固定 8787） | `8787` |
+| `port` | TLS 监听端口 | `8787` |
 | `name` | 展示名 | `Kevin 的 Mac` |
+| `fp` | TLS 证书 SHA-256（hex） | `9f2c…` |
+| `lp` | 旧版明文局域网端口 | `8789` |
+
+旧版明文端口会以 `<实例名> (旧版)` 再广播一条 `_voicerelay._tcp`，TXT `v=1`、`port=8789`，方便旧 App 通过 Bonjour 找到可用的明文入口；v2 App 仍以二维码/`fp` 为主。
 
 ## 3. 二维码直连
 
-二维码内容 = Base64URL(JSON)，字段全部可选，缺字段时回落到普通发现：
+二维码内容 = Base64URL(JSON)。v2 二维码同时携带旧版字段，旧 App 仍可扫码走局域网明文通道：
 
 ```json
-{"v":1,"ip":"192.168.1.23","port":8787,"tok":"<一次性随机串>","exp":1732600000,"mid":"a3f9…"}
+{
+  "v": 2,
+  "ip": "192.168.1.23",
+  "port": 8789,
+  "tok": "123456",
+  "exp": 1732600000,
+  "mid": "a3f9…",
+  "name": "Kevin 的 Mac",
+  "tlsPort": 8787,
+  "fp": "<TLS 证书 SHA-256 hex>",
+  "secret": "<一次性 256-bit，Base64URL>",
+  "addrs": [
+    {"ip": "2408:8207:…", "family": "ipv6", "scope": "global", "port": 8787},
+    {"ip": "192.168.1.23", "family": "ipv4", "scope": "global", "port": 8787},
+    {"ip": "fe80::…%en0", "family": "ipv6", "scope": "linkLocal", "port": 8787}
+  ]
+}
 ```
 
 约束：
 
-- `exp` 建议 120 秒；过期后二维码无效，但已建立的连接不受影响。
-- `tok` 只用于首次握手，不写入日志。
-- 二维码不包含 Mac 名称、用户名、蓝牙地址。
+- v2 `secret` 120 秒过期、单次使用；Mac 只保存 `SHA-256(secret)`，成功 `PAIR` 后立即删除。重复使用或过期必须失败。
+- `port`/`tok`（旧字段）指向 **8789 明文局域网通道**；`tlsPort`/`fp`/`addrs` 只给 v2 App 用。公网扫描到的二维码仍需在 120 秒内、由现场手机使用。
+- `fp` 是证书 DER 的 SHA-256；指纹变化即要求重新绑定。
+- `tok`/`secret` 不写入日志；二维码不包含用户名、蓝牙地址。
+- 地址顺序：上次成功地址 → GUA → ULA → IPv4 → link-local；link-local 必须带 `%接口名`。
 
 ## 4. 帧格式（TCP 与 BLE 共用）
 
@@ -50,7 +72,8 @@
 ```
 
 - `seq` 6 bit 循环，仅用于检测丢帧，不做重传。
-- 控制帧 `len` 上限 4096；音频帧固定 40 ms 一包。
+- 控制帧 `len` 上限 8192；音频帧固定 40 ms 一包。
+- **v2 扩展类型**：帧头 type 仍只有 4 bit，v2 的 `PAIR`/`PAIR_OK`/`PAIR_ERR` 逻辑类型是 `0x10–0x12`，在线路上编码为 `type=0` + payload 首字节 = 逻辑类型。v1 帧字节完全不变；旧端不会收到扩展帧，收到会按未知类型拒绝。
 - BLE 传输时按 `MTU-3` 切片，接收端按 `seq` 重组；同一 `seq` 的分片不超过 32 个。
 
 ## 5. 消息类型
@@ -70,7 +93,11 @@
 | `0xB` | `CMD_ACK` | Mac → 手机 | 子类型 + 结果码 |
 | `0xC` | `STATE` | Mac → 手机 | 前台 App、后端、权限摘要 |
 | `0xD` | `ERROR` | 双向 | 错误码 + 人类可读信息 |
-| `0xE` | `PING` / `PONG` | 双向 | 时间戳，10 s 一次 |
+| `0xE` | `PING` | 手机 → Mac | 时间戳，5 s 一次 |
+| `0xF` | `PONG` | Mac → 手机 | 回显时间戳 |
+| `0x10` | `PAIR` | 手机 → Mac | `{device_pub, name, proof}`，必须在 TLS 内且 HELLO_ACK 之后 |
+| `0x11` | `PAIR_OK` | Mac → 手机 | `{device_id}` |
+| `0x12` | `PAIR_ERR` | Mac → 手机 | `{code, message}` |
 
 `CMD` 子类型：
 
@@ -97,16 +124,58 @@
 
 ## 6. 握手与认证
 
-首版不做证书体系，用"一次性码 + 长期密钥"：
+v2 默认走 **TLS 1.3 + 证书指纹固定 + Ed25519 设备签名**；v1（6 位码 + HMAC）只保留给局域网旧客户端。
 
-1. 首次连接：Mac 界面显示 6 位确认码（或二维码直接携带 `tok`）。确认码首次配对成功后自动轮换（一次性），已配对设备的长期密钥不受影响。
-2. 手机提交确认码，双方各自用 `HKDF(确认码, 随机数)` 派生出 32 字节长期密钥；手机存入 iOS Keychain / Android Keystore，Mac 存入 macOS 钥匙串。
-3. `HELLO_ACK` 携带 `v`（协议版本）。手机发现 `v` 与自身不一致时直接中止并提示升级；未携带 `v` 的旧 Mac 按 v1 处理（向后兼容）。
-3. 之后每次连接：Mac 发 32 字节 `challenge`，手机回 `HMAC-SHA256(长期密钥, challenge)`。
-4. 所有 `CMD` / `AUDIO` 帧带单调递增计数器（放在 `AUDIO` 的 timestamp 与 `CMD` 的 payload 首 4 字节），Mac 拒绝计数器回退的帧。
-5. Mac 设置页提供"已配对设备"列表与"吊销"按钮。
+### 6.1 TLS 与指纹
 
-蓝牙通道的安全等级不能只依赖 Just Works 配对，必须叠加上面第 3–4 步。
+- Mac 首次启动生成并持久化一张自签 P-256 证书（CN=`voicerelay.local`，10 年），私钥文件仅本机用户可读。
+- TLS 最低 1.3；二维码与 mDNS TXT 都携带 `fp = SHA-256(DER)`。
+- 手机连 TLS 时只接受指纹完全一致的证书；不一致立即中止，**不得降级到明文**。
+- 旧版明文通道在 8789，只接受私网/链路本地来源；公网来源在 accept 阶段直接断开。
+
+### 6.2 首次绑定（手机与 Mac 必须同在现场）
+
+```
+手机扫二维码（secret + fp + addrs）
+  → TLS 连接（校验 fp）
+  → HELLO v=2
+  → HELLO_ACK { challenge, auth:"sig" }
+  → PAIR { device_pub, name, proof }
+       proof = HMAC-SHA256(SHA-256(secret), "VoiceRelay-Pair-v2|" + mid + "|" + base64(device_pub) + "|" + challenge)
+  Mac：secret 未过期且未用过 → 登记 device_pub → 立即作废 secret
+  → PAIR_OK { device_id }
+  → AUTH { device_id, sig }
+       sig = Ed25519(device_priv, "VoiceRelay-Auth-v2|" + mid + "|" + challenge)
+  → AUTH_OK
+```
+
+- `device_id = hex(SHA-256(device_pub)[0..16])`。
+- Mac 只保存 `SHA-256(secret)`，因此 proof 的 HMAC key 用 `SHA-256(secret)`（二维码里给手机的是 secret 原文）。这样存储泄漏也不会直接得到可用口令。
+- `PAIR` 必须在 TLS 内、`HELLO_ACK` 之后；challenge 绑定 proof，防重放。
+
+### 6.3 之后每次连接
+
+```
+TLS（校验 fp）→ HELLO v=2 → challenge
+→ AUTH { device_id, Ed25519 签名 }
+→ 验签通过才进入 CMD / AUDIO
+```
+
+### 6.4 来源分级与限速
+
+- 私网/链路本地：IPv4 `10/8`、`172.16/12`、`192.168/16`、`127/8`、`169.254/16`、`100.64/10`；IPv6 `::1`、`fe80::/10`、`fc00::/7`。
+- 公网来源：
+  - `remoteAccessEnabled=false`（默认）：直接断开；
+  - `true`：只允许 TLS，且只接受 v2 设备签名；v1 HMAC 一律拒绝。
+- 单来源 60 秒内失败 10 次 → 封禁 10 分钟；全局并发连接上限 8。
+- TLS + HELLO + AUTH 总时限 5 秒，超时断开。
+- 未完成 `AUTH` 的连接发来任何 `CMD`/`AUDIO` → 直接断开，不处理。
+
+### 6.5 兼容
+
+- 新 Mac 对 `HELLO.v=1` 回 `v=1`，旧 App 在私网内继续用 6 位码 + HMAC。
+- 新 App 对 `HELLO_ACK.v=1`（旧 Mac）回退到 v1 HMAC。
+- v1 计划在一个发布周期后移除。
 
 ## 7. 背压规则（必须实现）
 
@@ -127,6 +196,7 @@ BLE 与 Wi-Fi 都会积压，不处理会把整条链路堵死（参考 SayAll �
 | `0x11` | 协议版本不兼容 | 提示升级 Mac 端 |
 | `0x20` | 识别引擎未就绪 | 禁用语音按钮 3 秒后重试 |
 | `0x21` | 音频溢出 | 静默，仅日志 |
+| `0x22` | 消息超过帧长度上限（编码端丢弃而非截断 JSON） | 提示内容过长，请缩短后重试 |
 | `0x30` | 注入失败：无可用输入框 | 提示"当前没有可输入的位置" |
 | `0x31` | 注入失败：Secure Input | 提示"密码框不支持语音输入" |
 | `0x32` | 注入失败：目标 App 不支持 | 提供"复制文本"按钮 |
@@ -148,6 +218,8 @@ BLE 与 Wi-Fi 都会积压，不处理会把整条链路堵死（参考 SayAll �
  │                            │ 收尾识别 → 注入
  │←─ RESULT(text, ms) ────────│
 ```
+
+v2 在 `HELLO_ACK` 后先 `PAIR`（仅首次绑定）再发 JSON `AUTH`，其余时序相同。
 
 超时约定：`STREAM_STOP` 后 25 秒没有 `RESULT`，手机显示"识别超时，可重试"。纯本地识别通常在 1 秒内返回；25 秒是给 AI 文本处理（内部 12 秒上限）和注入回读留出的总预算。
 

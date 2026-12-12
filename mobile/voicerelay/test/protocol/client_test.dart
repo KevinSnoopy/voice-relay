@@ -111,8 +111,9 @@ void main() {
   test('protocol version negotiation', () {
     expect(() => VoiceRelayClient.ensureProtocolVersion(null), returnsNormally);
     expect(() => VoiceRelayClient.ensureProtocolVersion(1), returnsNormally);
+    expect(() => VoiceRelayClient.ensureProtocolVersion(2), returnsNormally);
     expect(
-      () => VoiceRelayClient.ensureProtocolVersion(2),
+      () => VoiceRelayClient.ensureProtocolVersion(3),
       throwsA(isA<RelayException>()),
     );
   });

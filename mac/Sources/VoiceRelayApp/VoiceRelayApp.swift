@@ -15,13 +15,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct VoiceRelayApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var state = AppState.shared
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         MenuBarExtra {
             PopoverView().environmentObject(state)
         } label: {
-            Image(systemName: menuIcon)
-                .renderingMode(.template)
+            if needsAttention {
+                Button {
+                    state.openPermissions()
+                    openWindow(id: "settings")
+                } label: {
+                    Image(systemName: menuIcon)
+                        .renderingMode(.template)
+                }
+                .buttonStyle(.plain)
+                .help("需要授权或加载失败 · 点击修复")
+            } else {
+                Image(systemName: menuIcon)
+                    .renderingMode(.template)
+            }
         }
         .menuBarExtraStyle(.window)
 
@@ -36,6 +49,10 @@ struct VoiceRelayApplication: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+    }
+
+    private var needsAttention: Bool {
+        state.snapshot.model == "未加载" || state.permissions["accessibility"] != .granted
     }
 
     private var menuIcon: String {

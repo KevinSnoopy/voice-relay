@@ -1,13 +1,19 @@
 {
   "version": 1,
   "color": {
-    "brandPrimary": "#2563EB",
-    "brandPrimaryLight": "#3B82F6",
-    "background": "#F8FAFC",
+    "brandPrimary": "#4338CA",
+    "brandPrimaryLight": "#6366F1",
+    "background": "#FBFAF7",
     "surface": "#FFFFFF",
-    "ink": "#0F172A",
-    "muted": "#64748B",
-    "border": "#E2E8F0",
+    "ink": "#1C1917",
+    "muted": "#57534E",
+    "border": "#E8E4DC",
+    "accentSoft": "#EEF0FF",
+    "darkBackground": "#1C1917",
+    "darkSurface": "#292524",
+    "darkInk": "#FBFAF7",
+    "darkMuted": "#A8A29E",
+    "darkBorder": "#44403C",
     "success": "#10B981",
     "recording": "#F43F5E",
     "warning": "#F59E0B",
@@ -43,9 +49,11 @@
     "xl": 24
   },
   "typography": {
+    "fontSerif": "Songti SC, STSong, Noto Serif SC, Georgia, serif",
+    "fontSans": "system-ui, PingFang SC, Microsoft YaHei, sans-serif",
     "title": 20,
-    "section": 13,
-    "body": 12,
-    "caption": 10
+    "section": 14,
+    "body": 14,
+    "caption": 11
   }
 }

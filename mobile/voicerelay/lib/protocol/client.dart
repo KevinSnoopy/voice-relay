@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../audio/opus_encoder.dart';
 import '../transport/tcp_transport.dart';
+import '../transport/tls_pinning.dart';
 import '../transport/transport.dart';
 import 'wire.dart';
 
@@ -13,6 +14,36 @@ class RelayException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Thrown when the user cancels an in-flight recognition (v1.1).
+class RecognitionCancelled implements Exception {
+  const RecognitionCancelled();
+
+  @override
+  String toString() => '识别已取消';
+}
+
+/// Everything the client needs for a v2 TLS handshake. Kept free of state-layer
+/// types so the protocol layer stays testable.
+class V2Credentials {
+  const V2Credentials({
+    required this.fingerprint,
+    required this.publicKeyBase64,
+    required this.name,
+    required this.signAuth,
+    required this.pairProof,
+    this.deviceId,
+    this.pairSecretBase64Url,
+  });
+
+  final String fingerprint;
+  final String publicKeyBase64;
+  final String name;
+  final String? deviceId;
+  final String? pairSecretBase64Url;
+  final Future<List<int>> Function(String mid, List<int> challenge) signAuth;
+  final List<int> Function(List<int> secret, String mid, List<int> challenge) pairProof;
 }
 
 class RelayResult {
@@ -73,6 +104,8 @@ class VoiceRelayClient {
   final OpusFrameEncoder _opus = OpusFrameEncoder();
   bool _opusReady = false;
   Timer? _pingTimer;
+  /// Completes when the user cancels an in-flight recognition (v1.1).
+  Completer<void>? _recognitionCancel;
 
   String get codecLabel => _opusReady ? 'opus' : 'pcm16';
 
@@ -93,8 +126,12 @@ class VoiceRelayClient {
   int _audioMs = 0;
   int _cmdCounter = 0;
   String _mid = '';
+  String pairedDeviceId = '';
   bool _connected = false;
   DateTime? _lastPongAt;
+  /// Waits that must fail immediately when the socket closes.
+  final Set<Completer<Frame>> _waiters = <Completer<Frame>>{};
+  bool _socketClosed = true;
 
   String macName = '';
   String backend = 'A';
@@ -123,12 +160,35 @@ class VoiceRelayClient {
     await connectWith(transport, code: code, name: name, label: '局域网', mid: mid);
   }
 
-  /// Protocol negotiation: an older Mac may omit `v`; a mismatched value means
-/// the two ends cannot talk, so fail fast with an actionable message.
-  static void ensureProtocolVersion(int? macVersion) {
-    if (macVersion != null && macVersion != protocolVersion) {
-      throw RelayException('Mac 端协议版本 v$macVersion 不兼容，请升级 Mac 端或手机端');
+  /// TLS + pinned certificate. Uses the stored device signature when already
+  /// paired, otherwise the one-time QR secret to enroll and then sign.
+  Future<void> connectV2({
+    required String host,
+    required int port,
+    required V2Credentials credentials,
+    required String name,
+    String? mid,
+  }) async {
+    if (normalizeCertificateFingerprint(credentials.fingerprint).isEmpty) {
+      throw RelayException('缺少证书指纹，请重新扫码配对');
     }
+    final transport = TcpTransport(host: host, port: port, fingerprint: credentials.fingerprint);
+    await transport.connect();
+    await connectWith(
+      transport,
+      code: '',
+      name: name,
+      label: 'TLS',
+      mid: mid,
+      v2: credentials,
+    );
+  }
+
+  /// Protocol negotiation: an older Mac may omit `v`; a mismatched value means
+  /// the two ends cannot talk, so fail fast with an actionable message.
+  static void ensureProtocolVersion(int? macVersion) {
+    if (macVersion == null || macVersion == 1 || macVersion == 2) return;
+    throw RelayException('Mac 端协议版本 v$macVersion 不兼容，请升级 Mac 端或手机端');
   }
 
   Future<void> connectWith(
@@ -137,8 +197,10 @@ class VoiceRelayClient {
     required String name,
     String label = '传输',
     String? mid,
+    V2Credentials? v2,
   }) async {
     await close();
+    _socketClosed = false;
     _transport = transport;
     transportName = label;
     // A stable mid lets the Mac match the long-term device key after restarts;
@@ -153,11 +215,11 @@ class VoiceRelayClient {
 
     try {
       _sendJson(MsgType.hello, <String, dynamic>{
-        'v': protocolVersion,
+        'v': v2 == null ? protocolVersion : 2,
         'client': 'flutter/1.0',
         'mid': _mid,
         'name': name,
-        'caps': <String>['pcm16', 'cmd'],
+        'caps': <String>[if (v2 != null) 'sig', 'pcm16', 'cmd'],
       });
 
       final ack = await _waitFor(MsgType.helloAck, const Duration(seconds: 8));
@@ -168,13 +230,24 @@ class VoiceRelayClient {
       backend = ackJson['backend'] as String? ?? 'A';
       model = ackJson['model'] as String? ?? '';
       final challenge = base64Decode(ackJson['challenge'] as String);
-      final key = hkdfSha256(
-        ikm: utf8.encode(code),
-        salt: utf8.encode(ackJson['mid'] as String),
-        info: utf8.encode('VoiceRelay-Pairing-v1'),
-      );
-      _send(Frame(type: MsgType.auth, payload: hmacSha256(key, challenge)));
-      await _waitFor(MsgType.authOk, const Duration(seconds: 8));
+      final macMid = ackJson['mid'] as String? ?? _mid;
+      if (v2 != null && macVersion == 2) {
+        if (ackJson['auth'] != 'sig') {
+          throw RelayException('Mac 端未启用设备签名认证，请升级 Mac 端');
+        }
+        await _authenticateV2(v2, macMid: macMid, challenge: challenge);
+      } else {
+        if (code.isEmpty) {
+          throw RelayException('这台 Mac 只支持 6 位配对码，请手输配对码连接');
+        }
+        final key = hkdfSha256(
+          ikm: utf8.encode(code),
+          salt: utf8.encode(macMid),
+          info: utf8.encode('VoiceRelay-Pairing-v1'),
+        );
+        _send(Frame(type: MsgType.auth, payload: hmacSha256(key, challenge)));
+        await _waitFor(MsgType.authOk, const Duration(seconds: 8));
+      }
       _connected = true;
       _lastPongAt = _now();
       _pingTimer?.cancel();
@@ -195,15 +268,58 @@ class VoiceRelayClient {
     }
   }
 
+  Future<void> _authenticateV2(
+    V2Credentials v2, {
+    required String macMid,
+    required List<int> challenge,
+  }) async {
+    if ((v2.deviceId == null || v2.deviceId!.isEmpty) && v2.pairSecretBase64Url != null) {
+      final secret = _decodeBase64Url(v2.pairSecretBase64Url!);
+      final proof = v2.pairProof(secret, macMid, challenge);
+      _sendJson(MsgType.pair, <String, dynamic>{
+        'device_pub': v2.publicKeyBase64,
+        'name': v2.name,
+        'proof': base64Encode(proof),
+      });
+      final ok = await _waitFor(MsgType.pairOK, const Duration(seconds: 8));
+      pairedDeviceId = (decodeJson(ok.payload)['device_id'] as String?) ?? '';
+      if (pairedDeviceId.isEmpty) {
+        throw RelayException('配对失败：Mac 未返回设备 ID');
+      }
+    }
+    final deviceId = v2.deviceId?.isNotEmpty == true ? v2.deviceId! : pairedDeviceId;
+    if (deviceId.isEmpty) {
+      throw RelayException('缺少设备身份，请重新扫码配对');
+    }
+    final signature = await v2.signAuth(macMid, challenge);
+    _sendJson(MsgType.auth, <String, dynamic>{
+      'device_id': deviceId,
+      'sig': base64Encode(signature),
+    });
+    await _waitFor(MsgType.authOk, const Duration(seconds: 8));
+  }
+
+  List<int> _decodeBase64Url(String value) {
+    var text = value.replaceAll('-', '+').replaceAll('_', '/');
+    while (text.length % 4 != 0) {
+      text += '=';
+    }
+    return base64Decode(text);
+  }
+
   Future<void> close() async {
     _pingTimer?.cancel();
     _pingTimer = null;
+    // Mark the socket closed before awaiting teardown so pending waits fail now
+    // rather than after a transport close that may itself block.
+    _connected = false;
+    _socketClosed = true;
+    _lastPongAt = null;
+    _failPendingWaits();
     await _subscription?.cancel();
     _subscription = null;
     await _transport?.close();
     _transport = null;
-    _connected = false;
-    _lastPongAt = null;
     _inbox.clear();
     _decoder.reset();
     _pcm.clear();
@@ -260,14 +376,37 @@ class VoiceRelayClient {
       'inject': inject,
       if (lang != null && lang.isNotEmpty) 'lang': lang,
     });
-    final frame = await _waitFor(MsgType.result, const Duration(seconds: 25), failOnError: false);
-    return RelayResult.fromJson(decodeJson(frame.payload));
+    // The wait can be abandoned when the user cancels (v1.1).
+    final cancel = Completer<void>();
+    _recognitionCancel = cancel;
+    try {
+      final frame = await Future.any<Frame>([
+        _waitFor(MsgType.result, const Duration(seconds: 25)),
+        cancel.future.then<Frame>((_) => throw const RecognitionCancelled()),
+      ]);
+      return RelayResult.fromJson(decodeJson(frame.payload));
+    } finally {
+      if (identical(_recognitionCancel, cancel)) {
+        _recognitionCancel = null;
+      }
+    }
+  }
+
+  /// Cancel an in-flight recognition: ask the Mac to drop the utterance and
+  /// stop waiting for its result (v1.1). The command is best effort — the
+  /// local wait is released immediately so the UI never blocks.
+  Future<void> cancelRecognition() async {
+    final cancel = _recognitionCancel;
+    if (cancel != null && !cancel.isCompleted) {
+      cancel.complete();
+    }
+    unawaited(cancelStream());
   }
 
   /// Confirm mode: inject a reviewed/edited string at the Mac cursor.
   Future<void> injectText(String text) async {
     final ack = await sendCommand(
-      0x10,
+      CommandSubtype.injectText,
       args: <String, dynamic>{'text': text},
       timeout: const Duration(seconds: 8),
     );
@@ -280,7 +419,7 @@ class VoiceRelayClient {
     if (!_connected) return;
     _pcm.clear();
     try {
-      await sendCommand(0x07);
+      await sendCommand(CommandSubtype.cancel);
     } catch (_) {
       // Cancelling is best effort.
     }
@@ -306,21 +445,21 @@ class VoiceRelayClient {
     return json;
   }
 
-  Future<Frame> _waitFor(MsgType type, Duration timeout, {bool failOnError = true}) {
+  Future<Frame> _waitFor(MsgType type, Duration timeout) {
     final existing = _inbox.indexWhere((frame) => frame.type == type);
     if (existing >= 0) {
       return Future<Frame>.value(_inbox.removeAt(existing));
     }
-    if (!failOnError) {
-      _inbox.removeWhere((frame) => frame.type == MsgType.error);
-    } else {
-      final errorIndex = _inbox.indexWhere((frame) => frame.type == MsgType.error);
-      if (errorIndex >= 0) {
-        return Future<Frame>.error(_errorFromFrame(_inbox.removeAt(errorIndex)));
-      }
+    final errorIndex = _inbox.indexWhere((frame) => frame.type == MsgType.error || frame.type == MsgType.pairErr);
+    if (errorIndex >= 0) {
+      return Future<Frame>.error(_errorFromFrame(_inbox.removeAt(errorIndex)));
     }
     final completer = Completer<Frame>();
     late StreamSubscription<Frame> subscription;
+    if (_socketClosed) {
+      return Future<Frame>.error(RelayException('连接已断开'));
+    }
+    _waiters.add(completer);
     subscription = _frames.stream.listen((frame) {
       if (completer.isCompleted) return;
       if (frame.type == type) {
@@ -328,19 +467,19 @@ class VoiceRelayClient {
         if (index >= 0) _inbox.removeAt(index);
         completer.complete(frame);
         subscription.cancel();
-      } else if (frame.type == MsgType.error) {
-        if (failOnError) {
-          completer.completeError(_errorFromFrame(frame));
-          subscription.cancel();
-        } else {
-          final index = _inbox.indexOf(frame);
-          if (index >= 0) _inbox.removeAt(index);
-        }
+      } else if (frame.type == MsgType.error || frame.type == MsgType.pairErr) {
+        completer.completeError(_errorFromFrame(frame));
+        subscription.cancel();
       }
     });
     return completer.future.timeout(timeout, onTimeout: () {
       subscription.cancel();
       throw RelayException('等待 Mac 回应超时');
+    }).whenComplete(() {
+      // A dropped socket fails pending waits right away instead of leaving
+      // stopStream stuck until its timeout.
+      _waiters.remove(completer);
+      subscription.cancel();
     });
   }
 
@@ -405,6 +544,8 @@ class VoiceRelayClient {
           case MsgType.commandAck:
           case MsgType.result:
           case MsgType.error:
+          case MsgType.pairOK:
+          case MsgType.pairErr:
             _inbox.add(frame);
             break;
           default:
@@ -430,10 +571,21 @@ class VoiceRelayClient {
   void _handleDisconnect() {
     final wasConnected = _connected;
     _connected = false;
+    _socketClosed = true;
     _lastPongAt = null;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _failPendingWaits();
     if (wasConnected) onDisconnected?.call();
+  }
+
+  void _failPendingWaits() {
+    if (_waiters.isEmpty) return;
+    final pending = List<Completer<Frame>>.of(_waiters);
+    _waiters.clear();
+    for (final waiter in pending) {
+      if (!waiter.isCompleted) waiter.completeError(RelayException('连接已断开'));
+    }
   }
 
   void _fail(String message) {

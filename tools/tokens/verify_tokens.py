@@ -22,6 +22,12 @@ def norm(hex_value: str) -> str:
 
 colors = TOKENS["color"]
 for key in [
+    "accentSoft",
+    "darkBackground",
+    "darkSurface",
+    "darkInk",
+    "darkMuted",
+    "darkBorder",
     "brandPrimary",
     "brandPrimaryLight",
     "background",
@@ -61,6 +67,12 @@ swift_colors = {
     "success": "success",
     "recording": "recording",
     "warning": "warning",
+    "background": "paper",
+    "ink": "brandInk",
+    "muted": "brandMuted",
+    "border": "brandBorder",
+    "brandPrimary": "brandPrimary",
+    "accentSoft": "accentSoft",
 }
 for json_key, swift_key in swift_colors.items():
     match = re.search(
@@ -86,6 +98,21 @@ for key in ["panel", "card", "sheet"]:
 
 for json_key, dart_key, swift_key in [("sm", "spaceSm", "spaceSM"), ("md", "spaceMd", "spaceMD"), ("lg", "spaceLg", "spaceLG")]:
     expected = TOKENS["spacing"][json_key]
+    dart_match = re.search(rf"{dart_key}\s*=\s*([0-9.]+)", DARTS)
+    swift_match = re.search(rf"{swift_key}:\s*CGFloat\s*=\s*([0-9.]+)", SWIFT)
+    if not dart_match or float(dart_match.group(1)) != expected:
+        errors.append(f"dart {dart_key} mismatch")
+    if not swift_match or float(swift_match.group(1)) != expected:
+        errors.append(f"swift {swift_key} mismatch")
+
+for json_key, dart_key in [
+    ("title", "fontTitle"),
+    ("section", "fontSection"),
+    ("body", "fontBody"),
+    ("caption", "fontCaption"),
+]:
+    expected = TOKENS["typography"][json_key]
+    swift_key = dart_key
     dart_match = re.search(rf"{dart_key}\s*=\s*([0-9.]+)", DARTS)
     swift_match = re.search(rf"{swift_key}:\s*CGFloat\s*=\s*([0-9.]+)", SWIFT)
     if not dart_match or float(dart_match.group(1)) != expected:

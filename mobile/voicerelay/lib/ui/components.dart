@@ -22,7 +22,7 @@ class VrSectionTitle extends StatelessWidget {
           style: TextStyle(
             fontSize: large ? VRTokens.fontTitle : VRTokens.fontSection,
             fontWeight: large ? FontWeight.w700 : FontWeight.w600,
-            color: vrInk,
+            color: vrInkOf(context),
           ),
         ),
         if (trailing != null) ...[
@@ -49,9 +49,9 @@ class VrCardSurface extends StatelessWidget {
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: vrSurface,
+        color: vrSurfaceOf(context),
         borderRadius: BorderRadius.circular(VRTokens.radiusCard),
-        border: Border.all(color: vrBorder),
+        border: Border.all(color: vrBorderOf(context)),
       ),
       child: child,
     );
@@ -90,14 +90,14 @@ class VrEmptyState extends StatelessWidget {
             const SizedBox(height: 14),
             Text(
               title,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: vrInk),
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: vrInkOf(context)),
             ),
             if (message != null) ...[
               const SizedBox(height: 6),
               Text(
                 message!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 12, color: vrMuted, height: 1.5),
+                style: TextStyle(fontSize: 12, color: vrMutedOf(context), height: 1.5),
               ),
             ],
           ],
@@ -119,7 +119,7 @@ class VrStatusDot extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: active ? vrSuccess : vrMuted.withValues(alpha: 0.4),
+        color: active ? vrSuccess : vrMutedOf(context).withValues(alpha: 0.4),
         shape: BoxShape.circle,
       ),
     );
@@ -145,7 +145,7 @@ class VrStatusPill extends StatelessWidget {
         children: [
           Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
           const SizedBox(width: 5),
-          Text(label, style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w500)),
+          Text(label, style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w500)),
         ],
       ),
     );
@@ -173,7 +173,7 @@ class VrDeviceCard extends StatelessWidget {
         subtitle: Text(subtitle),
         trailing: Text(
           online ? '在线' : '离线',
-          style: TextStyle(fontSize: 11, color: online ? vrSuccess : vrMuted),
+          style: TextStyle(fontSize: 11, color: online ? vrSuccess : vrMutedOf(context)),
         ),
       ),
     );
@@ -181,20 +181,21 @@ class VrDeviceCard extends StatelessWidget {
 }
 
 class VrMetaChip extends StatelessWidget {
-  const VrMetaChip({super.key, required this.text, this.color = vrMuted});
+  const VrMetaChip({super.key, required this.text, this.color});
 
   final String text;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final chipColor = color ?? vrMutedOf(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.07),
+        color: chipColor.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(5),
       ),
-      child: Text(text, style: TextStyle(fontSize: 9, color: color)),
+      child: Text(text, style: TextStyle(fontSize: 9, color: chipColor)),
     );
   }
 }
@@ -242,9 +243,9 @@ class VrHistoryTile extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
         decoration: BoxDecoration(
-          color: vrSurface,
+          color: vrSurfaceOf(context),
           borderRadius: BorderRadius.circular(VRTokens.radiusCard),
-          border: Border.all(color: vrBorder),
+          border: Border.all(color: vrBorderOf(context)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -268,7 +269,7 @@ class VrHistoryTile extends StatelessWidget {
                     entry.text,
                     maxLines: 4,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, height: 1.45, color: vrInk),
+                    style: TextStyle(fontSize: 14, height: 1.45, color: vrInkOf(context)),
                   ),
                   const SizedBox(height: 7),
                   Wrap(
@@ -292,7 +293,7 @@ class VrHistoryTile extends StatelessWidget {
             IconButton(
               tooltip: '复制',
               onPressed: onCopy,
-              icon: const Icon(Icons.copy_rounded, size: 17, color: vrMuted),
+              icon: Icon(Icons.copy_rounded, size: 17, color: vrMutedOf(context)),
             ),
           ],
         ),
@@ -338,7 +339,7 @@ class VrModeSelector extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Text('输入模式', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInk)),
+              Text('输入模式', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInkOf(context))),
               const Spacer(),
               FilterChip(
                 label: const Text('确认后发送', style: TextStyle(fontSize: 11)),
@@ -364,7 +365,7 @@ class VrModeSelector extends StatelessWidget {
                     selectedColor: vrPrimary.withValues(alpha: 0.14),
                     labelStyle: TextStyle(
                       fontSize: 11,
-                      color: selectedId == option.id ? vrPrimary : vrMuted,
+                      color: selectedId == option.id ? vrPrimary : vrMutedOf(context),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -375,7 +376,7 @@ class VrModeSelector extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             selected.hint + (confirmMode ? ' · 识别后先在手机上确认' : ''),
-            style: const TextStyle(fontSize: 10, color: vrMuted),
+            style: TextStyle(fontSize: 10, color: vrMutedOf(context)),
           ),
         ],
       ),
@@ -548,7 +549,7 @@ class VrLevelBar extends StatelessWidget {
       child: LinearProgressIndicator(
         value: (value / 100).clamp(0.0, 1.0),
         minHeight: 4,
-        backgroundColor: vrBorder,
+        backgroundColor: vrBorderOf(context),
         valueColor: AlwaysStoppedAnimation<Color>(color),
       ),
     );
@@ -573,7 +574,7 @@ class VrQuickPhrases extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('快捷短语', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInk)),
+          Text('快捷短语', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInkOf(context))),
           const SizedBox(height: VRTokens.spaceSm),
           Wrap(
             spacing: 6,
@@ -667,7 +668,7 @@ class _VrReviewCardState extends State<VrReviewCard> {
                 ),
               ],
               const Spacer(),
-              Text('${widget.latencyMs} ms', style: const TextStyle(fontSize: 10, color: vrMuted)),
+              Text('${widget.latencyMs} ms', style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
             ],
           ),
           const SizedBox(height: VRTokens.spaceSm),
@@ -675,10 +676,10 @@ class _VrReviewCardState extends State<VrReviewCard> {
             controller: _controller,
             minLines: 2,
             maxLines: 6,
-            style: const TextStyle(fontSize: 14, color: vrInk, height: 1.45),
+            style: TextStyle(fontSize: 14, color: vrInkOf(context), height: 1.45),
             decoration: InputDecoration(
               filled: true,
-              fillColor: vrSurface,
+              fillColor: vrSurfaceOf(context),
               contentPadding: const EdgeInsets.all(10),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
               isDense: true,
@@ -687,7 +688,7 @@ class _VrReviewCardState extends State<VrReviewCard> {
           if (raw != null && raw.isNotEmpty && raw != widget.initialText) ...[
             const SizedBox(height: 6),
             Text('原文：$raw',
-                style: const TextStyle(fontSize: 10, color: vrMuted),
+                style: TextStyle(fontSize: 10, color: vrMutedOf(context)),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis),
           ],
@@ -738,7 +739,7 @@ class VrRecentInputs extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Text('最近输入', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInk)),
+              Text('最近输入', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInkOf(context))),
               const Spacer(),
               TextButton(
                 onPressed: onOpenAll,
@@ -759,7 +760,7 @@ class VrRecentInputs extends StatelessWidget {
                       entry.text,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, color: vrInk, height: 1.35),
+                      style: TextStyle(fontSize: 13, color: vrInkOf(context), height: 1.35),
                     ),
                     const SizedBox(height: 4),
                     Row(
@@ -775,7 +776,7 @@ class VrRecentInputs extends StatelessWidget {
                                   : vrWarning,
                         ),
                         const Spacer(),
-                        const Icon(Icons.keyboard_return_rounded, size: 13, color: vrMuted),
+                        Icon(Icons.keyboard_return_rounded, size: 13, color: vrMutedOf(context)),
                       ],
                     ),
                   ],

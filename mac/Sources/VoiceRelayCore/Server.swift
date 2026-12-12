@@ -89,9 +89,12 @@ public final class RelayServer {
 
     public private(set) var snapshot = RelaySnapshot()
     public let pairing: PairingStore
+    public let devices: PairedDeviceStore
+    public let tlsIdentity: TLSIdentity?
     public private(set) var lastText: String = ""
 
-    private let settings: AppSettings
+    private var settings: AppSettings
+    private let settingsLock = NSLock()
     private let asr: ASREngine
     private let log: RelayLog
     private let queue = DispatchQueue(label: "com.voicerelay.server")
@@ -103,8 +106,15 @@ public final class RelayServer {
     private var activeBackend: String
     private let textConfigLock = NSLock()
     private var textConfig: TextProcessingConfig
+    private let authGuard: AuthGuard
+    private let authTimeout: TimeInterval
+    private let legacyListenerEnabled: Bool
+    /// Test seam: return true when the source is private. Production uses
+    /// `AddressClassifier.isPrivate`.
+    private let sourceClassifier: ((String) -> Bool)?
 
     private var listener: NWListener?
+    private var legacyListener: NWListener?
     private var clients: [ObjectIdentifier: Client] = [:]
     private var started = false
     private var stateTimer: DispatchSourceTimer?
@@ -114,12 +124,24 @@ public final class RelayServer {
         asr: ASREngine,
         pairing: PairingStore,
         log: RelayLog = .shared,
-        injector: TextInjecting? = nil
+        injector: TextInjecting? = nil,
+        devices: PairedDeviceStore? = nil,
+        tlsIdentity: TLSIdentity? = nil,
+        legacyListenerEnabled: Bool = true,
+        authTimeout: TimeInterval = 5,
+        authGuard: AuthGuard = AuthGuard(),
+        sourceClassifier: ((String) -> Bool)? = nil
     ) {
         self.settings = settings
         self.asr = asr
         self.pairing = pairing
         self.log = log
+        self.devices = devices ?? PairedDeviceStore(persist: false)
+        self.tlsIdentity = tlsIdentity
+        self.legacyListenerEnabled = legacyListenerEnabled
+        self.authTimeout = authTimeout
+        self.authGuard = authGuard
+        self.sourceClassifier = sourceClassifier
         self.controller = AppController(settings: settings)
         self.injector = injector ?? TextInjector(allowPasteFallback: settings.allowPasteInjection)
         self.textConfig = TextProcessingConfig(
@@ -160,11 +182,7 @@ public final class RelayServer {
         if normalized == "B" && VirtualMicSink.findPreferredDevice() == nil { return false }
         queue.async { [weak self] in
             guard let self else { return }
-            for client in self.clients.values {
-                client.stream?.levelTimer?.cancel()
-                if client.stream?.backend == "B" { self.virtualSink.stop() }
-                client.stream = nil
-            }
+            for client in self.clients.values { self.releaseStream(of: client) }
             self.activeBackend = normalized
             self.snapshot.backend = normalized
             self.publish()
@@ -172,7 +190,34 @@ public final class RelayServer {
         return true
     }
 
-    public var localIPv4Address: String? { Self.localIPv4() }
+    public var localIPv4Address: String? {
+        Self.localAddresses().first(where: { $0.family == .ipv4 })?.ip
+    }
+
+    public var localAddressList: [LocalAddress] { Self.localAddresses() }
+    public var publicIPv6Addresses: [LocalAddress] { Self.localAddresses().filter(\.isPublicIPv6) }
+    public var tlsFingerprint: String? { tlsIdentity?.fingerprint }
+    public var legacyPort: Int { snapshotSettings().legacyPort }
+    public var port: Int { snapshotSettings().port }
+
+    /// Applies settings changed from the menu bar without dropping connections.
+    /// Ports still require a restart; the remote-access gate takes effect now.
+    public func apply(_ newSettings: AppSettings) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.settingsLock.lock()
+            self.settings = newSettings
+            self.settingsLock.unlock()
+            self.snapshot.port = newSettings.port
+            self.publish()
+        }
+    }
+
+    private func snapshotSettings() -> AppSettings {
+        settingsLock.lock()
+        defer { settingsLock.unlock() }
+        return settings
+    }
 
     public func refreshDevices() {
         queue.async { [weak self] in
@@ -184,45 +229,66 @@ public final class RelayServer {
 
     public func start() throws {
         guard !started else { return }
-        guard let port = NWEndpoint.Port(rawValue: UInt16(settings.port)) else {
-            throw RelayServerError.invalidPort(settings.port)
-        }
-        let parameters = NWParameters.tcp
-        parameters.allowLocalEndpointReuse = true
-        parameters.includePeerToPeer = false
+        var startedAny = false
 
-        let listener = try NWListener(using: parameters, on: port)
-        listener.service = NWListener.Service(
-            name: serviceName,
-            type: "_voicerelay._tcp",
-            txtRecord: Self.txtRecord(
-                version: 1,
-                mid: pairing.mid,
-                port: settings.port,
-                name: Host.current().localizedName ?? "Mac"
+        if let tlsIdentity {
+            guard let port = NWEndpoint.Port(rawValue: UInt16(settings.port)) else {
+                throw RelayServerError.invalidPort(settings.port)
+            }
+            let listener = try NWListener(using: tlsIdentity.makeParameters(), on: port)
+            listener.service = NWListener.Service(
+                name: serviceName,
+                type: "_voicerelay._tcp",
+                txtRecord: Self.txtRecord(
+                    version: 2,
+                    mid: pairing.mid,
+                    port: settings.port,
+                    name: Host.current().localizedName ?? "Mac",
+                    fingerprint: tlsIdentity.fingerprint,
+                    legacyPort: settings.legacyPort
+                )
             )
-        )
-        listener.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .ready:
-                self.log.event("server_ready", ["port": self.settings.port])
-                self.publish()
-            case .failed(let error):
-                self.log.event("server_failed", ["error": String(describing: error)])
-                self.snapshot.lastError = String(describing: error)
-                self.publish()
-            case .cancelled:
-                self.log.event("server_cancelled")
-            default:
-                break
+            configure(listener: listener, secure: true)
+            self.listener = listener
+            listener.start(queue: queue)
+            startedAny = true
+        }
+
+        // v1 phones keep working on the LAN through a plaintext listener that
+        // never accepts a public source. The TLS port stays the only public one.
+        if legacyListenerEnabled, settings.legacyPort != settings.port,
+           let legacyPort = NWEndpoint.Port(rawValue: UInt16(settings.legacyPort)) {
+            do {
+                let parameters = NWParameters.tcp
+                parameters.allowLocalEndpointReuse = true
+                parameters.includePeerToPeer = false
+                let listener = try NWListener(using: parameters, on: legacyPort)
+                // Advertise the legacy endpoint under a distinct instance name so
+                // old phones can still discover a plaintext port via Bonjour.
+                listener.service = NWListener.Service(
+                    name: "\(serviceName) (旧版)",
+                    type: "_voicerelay._tcp",
+                    txtRecord: Self.txtRecord(
+                        version: 1,
+                        mid: pairing.mid,
+                        port: settings.legacyPort,
+                        name: Host.current().localizedName ?? "Mac",
+                        fingerprint: "",
+                        legacyPort: settings.legacyPort
+                    )
+                )
+                configure(listener: listener, secure: false)
+                self.legacyListener = listener
+                listener.start(queue: queue)
+                startedAny = true
+            } catch {
+                log.event("legacy_listener_failed", ["port": settings.legacyPort, "error": String(describing: error)])
             }
         }
-        listener.newConnectionHandler = { [weak self] connection in
-            self?.accept(connection)
+
+        guard startedAny else {
+            throw RelayServerError.listenerFailed("TLS 身份不可用且旧版端口无法监听")
         }
-        self.listener = listener
-        listener.start(queue: queue)
         started = true
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2, repeating: 2)
@@ -238,6 +304,28 @@ public final class RelayServer {
         publish()
     }
 
+    private func configure(listener: NWListener, secure: Bool) {
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.log.event(secure ? "server_ready" : "legacy_ready", ["port": secure ? self.settings.port : self.settings.legacyPort])
+                self.publish()
+            case .failed(let error):
+                self.log.event(secure ? "server_failed" : "legacy_failed", ["error": String(describing: error)])
+                self.snapshot.lastError = String(describing: error)
+                self.publish()
+            case .cancelled:
+                self.log.event(secure ? "server_cancelled" : "legacy_cancelled")
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.accept(connection, secure: secure)
+        }
+    }
+
     public func stop() {
         queue.async { [weak self] in
             guard let self else { return }
@@ -245,7 +333,12 @@ public final class RelayServer {
             self.stateTimer = nil
             self.listener?.cancel()
             self.listener = nil
-            for client in self.clients.values { client.connection.cancel() }
+            self.legacyListener?.cancel()
+            self.legacyListener = nil
+            for client in self.clients.values {
+                client.authTimer?.cancel()
+                client.connection.cancel()
+            }
             self.clients.removeAll()
             self.started = false
             self.snapshot.connected = false
@@ -254,18 +347,36 @@ public final class RelayServer {
     }
 
     public func refreshASRState() {
-        snapshot.model = asr.modelLabel
-        publish()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.snapshot.model = self.asr.modelLabel
+            self.publish()
+        }
     }
 
     public func pairingJSON() -> String {
+        let config = snapshotSettings()
+        let secret = pairing.ensurePendingSecret()
+        let addrs = Self.localAddresses()
+        let ipv4 = addrs.first(where: { $0.family == .ipv4 })?.ip ?? "127.0.0.1"
         let payload: [String: Any] = [
-            "v": 1,
-            "ip": Self.localIPv4() ?? "127.0.0.1",
-            "port": settings.port,
+            "v": 2,
+            "ip": ipv4,
+            // Legacy v1 phones read `ip`/`port`/`tok` and connect in plaintext
+            // to the LAN-only listener; v2 phones use tlsPort + pinned `fp`.
+            "port": config.legacyPort,
             "tok": pairing.code,
-            "exp": Int(Date().timeIntervalSince1970) + 120,
+            "exp": Int(secret.expiresAt.timeIntervalSince1970),
             "mid": pairing.mid,
+            "name": Host.current().localizedName ?? "Mac",
+            "tlsPort": config.port,
+            "fp": tlsIdentity?.fingerprint ?? "",
+            "secret": secret.secret,
+            "addrs": addrs.map { address -> [String: Any] in
+                var entry = address.jsonObject
+                entry["port"] = config.port
+                return entry
+            },
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
         return data.base64EncodedString()
@@ -274,12 +385,48 @@ public final class RelayServer {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// Rotates the one-time secret when a pairing sheet is opened.
+    public func beginPairingSession() {
+        _ = pairing.issuePendingSecret()
+    }
+
     // MARK: - Connection lifecycle
 
-    private func accept(_ connection: NWConnection) {
-        let client = Client(connection: connection)
+    private func accept(_ connection: NWConnection, secure: Bool) {
+        let source = Self.remoteHost(connection.endpoint)
+            ?? Self.remoteHost(connection.currentPath?.remoteEndpoint)
+            ?? "unknown"
+        let isPrivate = sourceClassifier?(source) ?? AddressClassifier.isPrivate(source)
+
+        guard isPrivate || (secure && settings.remoteAccessEnabled) else {
+            log.event("client_rejected_public", ["source": source, "secure": secure, "remote": settings.remoteAccessEnabled])
+            connection.cancel()
+            return
+        }
+        guard !authGuard.isBanned(source) else {
+            log.event("client_banned", ["source": source])
+            connection.cancel()
+            return
+        }
+        guard clients.count < authGuard.config.maxConnections else {
+            log.event("client_rejected_capacity", ["source": source, "count": clients.count])
+            connection.cancel()
+            return
+        }
+
+        let client = Client(connection: connection, source: source, isPrivate: isPrivate, secure: secure)
         clients[ObjectIdentifier(client)] = client
-        log.event("client_connected", ["id": client.id.uuidString])
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + authTimeout)
+        timer.setEventHandler { [weak self, weak client] in
+            guard let self, let client, !client.authed else { return }
+            self.log.event("auth_timeout", ["source": client.source, "secure": client.secure])
+            self.close(client)
+        }
+        timer.resume()
+        client.authTimer = timer
+
+        log.event("client_connected", ["id": client.id.uuidString, "source": source, "secure": secure])
         connection.stateUpdateHandler = { [weak self, weak client] state in
             guard let self, let client else { return }
             switch state {
@@ -321,9 +468,9 @@ public final class RelayServer {
 
     private func drop(_ client: Client) {
         guard clients.removeValue(forKey: ObjectIdentifier(client)) != nil else { return }
-        client.stream?.levelTimer?.cancel()
-        if client.stream?.backend == "B" { virtualSink.stop() }
-        client.stream = nil
+        client.authTimer?.cancel()
+        client.authTimer = nil
+        releaseStream(of: client)
         log.event("client_disconnected", ["id": client.id.uuidString])
         let anyAuthed = clients.values.contains { $0.authed }
         if !anyAuthed {
@@ -339,6 +486,16 @@ public final class RelayServer {
         drop(client)
     }
 
+    /// Stops whatever stream the client is running and releases the backend it
+    /// owned. Backend switch, a new STREAM_START, CMD cancel and disconnect all
+    /// need this sequence; a missed `virtualSink.stop()` leaks the virtual
+    /// device into the next recording.
+    private func releaseStream(of client: Client) {
+        guard let stream = client.takeStream() else { return }
+        stream.levelTimer?.cancel()
+        if stream.backend == "B" { virtualSink.stop() }
+    }
+
     /// Sends ERROR frames are queued; give the transport a moment to flush
     /// before tearing the connection down, otherwise clients see a bare EOF.
     private func flushClose(_ client: Client, delay: TimeInterval = 0.25) {
@@ -350,11 +507,19 @@ public final class RelayServer {
     // MARK: - Frame dispatch
 
     private func handle(_ frame: Frame, from client: Client) {
+        let preAuth: Set<MessageType> = [.hello, .auth, .pair, .ping]
+        if !client.authed && !preAuth.contains(frame.type) {
+            log.event("unauthenticated_frame", ["type": frame.type.rawValue, "source": client.source])
+            close(client)
+            return
+        }
         switch frame.type {
         case .hello:
             handleHello(frame, client)
         case .auth:
             handleAuth(frame, client)
+        case .pair:
+            handlePair(frame, client)
         case .streamStart:
             handleStreamStart(frame, client)
         case .audio:
@@ -371,29 +536,36 @@ public final class RelayServer {
     }
 
     private func handleHello(_ frame: Frame, _ client: Client) {
+        guard !client.authed else { return }
         guard let hello = try? JSONMessage.decode(HelloMessage.self, from: frame.payload) else {
             sendError(client, code: ErrorCode.protocolMismatch, message: "无法解析 HELLO")
             flushClose(client)
             return
         }
-        guard hello.v == 1 else {
+        guard hello.v == 1 || hello.v == 2 else {
             sendError(client, code: ErrorCode.protocolMismatch, message: "协议版本不兼容")
+            flushClose(client)
+            return
+        }
+        guard hello.v == 1 || client.secure else {
+            sendError(client, code: ErrorCode.protocolMismatch, message: "设备签名认证必须使用 TLS 端口")
             flushClose(client)
             return
         }
         client.hello = hello
         client.challenge = RelayCrypto.randomBytes(32)
         let ack = HelloAckMessage(
-            v: 1,
+            v: hello.v,
             name: Host.current().localizedName ?? "Mac",
             mid: pairing.mid,
             backend: snapshot.backend,
             perms: Permissions.summary,
             challenge: client.challenge.base64EncodedString(),
-            model: asr.state == .ready ? "已加载" : "未加载"
+            model: asr.state == .ready ? "已加载" : "未加载",
+            auth: hello.v >= 2 ? "sig" : nil
         )
         sendJSON(ack, type: .helloAck, to: client)
-        log.event("hello", ["client": hello.client, "name": hello.name])
+        log.event("hello", ["client": hello.client, "name": hello.name, "v": hello.v, "source": client.source])
     }
 
     private func handleAuth(_ frame: Frame, _ client: Client) {
@@ -402,20 +574,48 @@ public final class RelayServer {
             flushClose(client)
             return
         }
+        if hello.v >= 2,
+           frame.payload.first == UInt8(ascii: "{"),
+           let auth = try? JSONMessage.decode(AuthV2Message.self, from: frame.payload),
+           let signature = Data(base64Encoded: auth.sig) {
+            guard client.secure else {
+                failAuthentication(client, message: "设备签名认证必须使用 TLS")
+                return
+            }
+            guard devices.verify(deviceID: auth.deviceID, signature: signature,
+                                 challenge: client.challenge, mid: pairing.mid) else {
+                failAuthentication(client, message: "设备未登记或签名无效")
+                return
+            }
+            devices.touch(deviceID: auth.deviceID)
+            log.event("auth_ok_v2", ["device": String(auth.deviceID.prefix(8)), "source": client.source])
+            completeAuthentication(client, hello: hello)
+            return
+        }
+
+        // v1 HMAC is legacy-only: it is never accepted from a public source.
+        guard client.isPrivate else {
+            log.event("auth_v1_public_rejected", ["source": client.source])
+            failAuthentication(client, message: "公网来源必须使用设备签名")
+            return
+        }
         let mac = frame.payload
         guard mac.count == 32 else {
-            sendError(client, code: ErrorCode.authFailed, message: "认证失败")
-            flushClose(client)
+            failAuthentication(client, message: "认证失败")
             return
         }
-        let ok = pairing.verify(deviceMid: hello.mid, challenge: client.challenge, mac: mac)
-        guard ok else {
-            log.event("auth_failed", ["mid": hello.mid])
-            sendError(client, code: ErrorCode.authFailed, message: "配对码不正确")
-            flushClose(client)
+        guard pairing.verify(deviceMid: hello.mid, challenge: client.challenge, mac: mac) else {
+            failAuthentication(client, message: "配对码不正确")
             return
         }
+        completeAuthentication(client, hello: hello)
+    }
+
+    private func completeAuthentication(_ client: Client, hello: HelloMessage) {
         client.authed = true
+        client.authTimer?.cancel()
+        client.authTimer = nil
+        authGuard.recordSuccess(client.source)
         client.sessionId = UUID().uuidString
         sendJSON(AuthOKMessage(session: client.sessionId), type: .authOK, to: client)
         snapshot.connected = true
@@ -424,6 +624,44 @@ public final class RelayServer {
         publish()
         log.event("auth_ok", ["mid": hello.mid, "session": client.sessionId])
         sendState(to: client)
+    }
+
+    private func failAuthentication(_ client: Client, message: String) {
+        let banned = authGuard.recordFailure(client.source)
+        log.event("auth_failed", ["source": client.source, "banned": banned])
+        sendError(client, code: ErrorCode.authFailed, message: message)
+        flushClose(client)
+    }
+
+    private func handlePair(_ frame: Frame, _ client: Client) {
+        guard client.secure else {
+            sendJSON(ErrorMessage(code: ErrorCode.authFailed, message: "配对必须使用 TLS"),
+                     type: .pairErr, to: client)
+            return
+        }
+        guard let hello = client.hello, hello.v >= 2, !client.challenge.isEmpty else {
+            sendJSON(ErrorMessage(code: ErrorCode.protocolMismatch, message: "配对前需要 HELLO"),
+                     type: .pairErr, to: client)
+            return
+        }
+        guard let message = try? JSONMessage.decode(PairMessage.self, from: frame.payload),
+              let devicePub = Data(base64Encoded: message.devicePub), devicePub.count == 32,
+              let proof = Data(base64Encoded: message.proof) else {
+            sendJSON(ErrorMessage(code: ErrorCode.authFailed, message: "PAIR 无效"),
+                     type: .pairErr, to: client)
+            return
+        }
+        guard pairing.verifyPair(devicePub: devicePub, proof: proof, challenge: client.challenge) else {
+            let banned = authGuard.recordFailure(client.source)
+            log.event("pair_failed", ["source": client.source, "banned": banned])
+            sendJSON(ErrorMessage(code: ErrorCode.authFailed, message: "二维码已过期或已使用"),
+                     type: .pairErr, to: client)
+            if banned { flushClose(client) }
+            return
+        }
+        let device = devices.enroll(publicKey: devicePub, name: message.name)
+        sendJSON(PairOKMessage(deviceID: device.deviceID), type: .pairOK, to: client)
+        log.event("pair_ok", ["device": String(device.deviceID.prefix(8)), "source": client.source])
     }
 
     private func handleStreamStart(_ frame: Frame, _ client: Client) {
@@ -436,41 +674,54 @@ public final class RelayServer {
             sendError(client, code: ErrorCode.protocolMismatch, message: "仅支持 16k 单声道 pcm16/opus")
             return
         }
-        var backend = activeBackend
-        if backend == "B" {
-            if let device = VirtualMicSink.findPreferredDevice() {
-                do {
-                    try virtualSink.start(device: device)
-                } catch {
-                    backend = "A"
-                    activeBackend = "A"
-                    snapshot.backend = "A"
-                    sendError(client, code: ErrorCode.backendUnavailable, message: "虚拟声卡启动失败，已回落后端 A")
-                    publish()
-                }
-            } else {
-                backend = "A"
-                activeBackend = "A"
-                snapshot.backend = "A"
-                sendError(client, code: ErrorCode.backendUnavailable, message: "虚拟声卡缺失，已回落后端 A")
-                publish()
-            }
-        }
-        let stream = StreamState(codec: start.codec, backend: backend)
-        stream.partialEnabled = start.partial ?? false
+        let decoder: OpusStreamDecoder?
         if start.codec == "opus" {
             do {
-                stream.opusDecoder = try OpusStreamDecoder()
+                decoder = try OpusStreamDecoder()
             } catch {
                 sendError(client, code: ErrorCode.asrNotReady, message: "Opus 解码器不可用")
                 return
             }
+        } else {
+            decoder = nil
         }
-        client.stream?.levelTimer?.cancel()
-        if client.stream?.backend == "B" { virtualSink.stop() }
+        // Release the previous stream first: its teardown stops the virtual
+        // sink on backend B, so starting B before this point would immediately
+        // kill the sink that this stream is about to use.
+        releaseStream(of: client)
+        var backend = activeBackend
+        if backend == "B", !startVirtualSink(client) {
+            backend = "A"
+        }
+        let stream = StreamState(codec: start.codec, backend: backend)
+        stream.opusDecoder = decoder
+        stream.partialEnabled = start.partial ?? false
         client.stream = stream
         log.event("stream_start", ["codec": start.codec, "backend": backend])
         sendLevel(0, to: client)
+    }
+
+    /// Starts backend B, falling back to A (and telling the phone) when the
+    /// virtual device is missing or refuses to start.
+    private func startVirtualSink(_ client: Client) -> Bool {
+        guard let device = VirtualMicSink.findPreferredDevice() else {
+            fallBackToBackendA(client, reason: "虚拟声卡缺失，已回落后端 A")
+            return false
+        }
+        do {
+            try virtualSink.start(device: device)
+            return true
+        } catch {
+            fallBackToBackendA(client, reason: "虚拟声卡启动失败，已回落后端 A")
+            return false
+        }
+    }
+
+    private func fallBackToBackendA(_ client: Client, reason: String) {
+        activeBackend = "A"
+        snapshot.backend = "A"
+        sendError(client, code: ErrorCode.backendUnavailable, message: reason)
+        publish()
     }
 
     private func handleAudio(_ frame: Frame, _ client: Client) {
@@ -535,40 +786,43 @@ public final class RelayServer {
                 publish()
             }
         }
-        maybeSendPartial(stream: stream, client: client)
+        maybeSendPartial(stream: stream, client: client, level: mapped)
     }
 
     /// Live preview: periodically re-decode the accumulated audio and push the
     /// partial transcript in a LEVEL message. Throttled so it never competes
-    /// with the final STREAM_STOP transcription for long.
-    private func maybeSendPartial(stream: StreamState, client: Client) {
+    /// with the final STREAM_STOP transcription for long. `level` is passed in
+    /// because `snapshot` is owned by the server queue, not the ASR queue.
+    private func maybeSendPartial(stream: StreamState, client: Client, level: Int) {
         guard stream.partialEnabled, stream.backend == "A" else { return }
-        guard !stream.partialInFlight, asr.state == .ready else { return }
+        guard asr.state == .ready else { return }
         let total = stream.samples.count
         guard total >= 16000 / 2, total - stream.partialCoveredSamples >= 16000 / 2 else { return }
         guard Date().timeIntervalSince(stream.lastPartialAt) >= 1.0 else { return }
-        stream.partialInFlight = true
+        guard stream.beginPartial() else { return }
         stream.lastPartialAt = Date()
         stream.partialCoveredSamples = total
         // Keep the preview window bounded so long takes stay responsive.
-        let snapshot = Array(stream.samples.suffix(16000 * 20))
+        let window = Array(stream.samples.suffix(16000 * 20))
         asrQueue.async { [weak self, weak client] in
             guard let self, let client else { return }
-            defer { stream.partialInFlight = false }
+            defer { stream.endPartial() }
             guard client.stream === stream, stream.partialEnabled else { return }
-            guard let result = try? self.asr.transcribe(snapshot, sampleRate: 16000) else { return }
+            guard let result = try? self.asr.transcribe(window, sampleRate: 16000) else { return }
             let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text != stream.lastPartial else { return }
             stream.lastPartial = text
-            self.sendJSON(LevelMessage(level: self.snapshot.level, partial: text), type: .level, to: client)
+            self.sendJSON(LevelMessage(level: level, partial: text), type: .level, to: client)
         }
     }
 
     private func handleStreamStop(_ frame: Frame, _ client: Client) {
-        guard client.authed, let stream = client.stream else { return }
+        guard client.authed, let stream = client.takeStream() else { return }
         stream.levelTimer?.cancel()
-        client.stream = nil
         let samples = stream.samples
+        // Tag this utterance so a cancel that arrives while recognition is
+        // running can still suppress the injection (v1.1).
+        let utteranceId = client.beginUtterance()
         let stopMessage = (try? JSONMessage.decode(StreamStopMessage.self, from: frame.payload))
         let started = Date()
         log.event("stream_stop", [
@@ -628,6 +882,11 @@ public final class RelayServer {
 
         asrQueue.async { [weak self, weak client] in
             guard let self, let client else { return }
+            // Clear the active utterance on every exit path so a later cancel
+            // can never target a finished recognition. The cancelled-set entry
+            // is removed later, after the injection stage has had its chance
+            // to observe it.
+            defer { client.finishUtterance(utteranceId) }
             do {
                 let recognition = try self.asr.transcribe(samples, sampleRate: 16000)
                 self.log.event("asr_done", [
@@ -635,6 +894,12 @@ public final class RelayServer {
                     "audio_ms": Int(recognition.audioSeconds * 1000),
                     "text_len": recognition.text.count,
                 ])
+                // The user may cancel while the engine was busy.
+                if client.isCancelled(utteranceId) {
+                    self.log.event("utterance_cancelled", ["stage": "asr"])
+                    client.consumeCancellation(utteranceId)
+                    return
+                }
                 if mode == .command {
                     self.handleVoiceCommand(recognition.text, asrMs: recognition.asrMs, started: started, client: client)
                     return
@@ -653,6 +918,13 @@ public final class RelayServer {
                         "reason": processed.reason ?? "-",
                     ])
                 }
+                // Check again: cancelling during text processing must still
+                // prevent the injection.
+                if client.isCancelled(utteranceId) {
+                    self.log.event("utterance_cancelled", ["stage": "process"])
+                    client.consumeCancellation(utteranceId)
+                    return
+                }
                 self.deliver(
                     text: processed.text,
                     raw: recognition.text,
@@ -660,7 +932,8 @@ public final class RelayServer {
                     asrMs: recognition.asrMs,
                     started: started,
                     client: client,
-                    inject: shouldInject
+                    inject: shouldInject,
+                    utteranceId: utteranceId
                 )
             } catch {
                 self.log.event("asr_error", ["error": String(describing: error)])
@@ -726,7 +999,7 @@ public final class RelayServer {
         }
     }
 
-    private func deliver(text: String, raw: String?, mode: TextMode, asrMs: Int, started: Date, client: Client, inject: Bool) {
+    private func deliver(text: String, raw: String?, mode: TextMode, asrMs: Int, started: Date, client: Client, inject: Bool, utteranceId: Int = 0) {
         guard !text.isEmpty else {
             sendResult(client, text: "", ok: false, reason: "empty_text", totalMs: elapsedMs(since: started), asrMs: asrMs, injectMs: 0, path: nil)
             return
@@ -753,6 +1026,12 @@ public final class RelayServer {
         // Never block the main thread on AX readback; injection can take up to ~2 s.
         injectQueue.async { [weak self, weak client] in
             guard let self, let client else { return }
+            // Last chance to honour a cancel before touching the user's cursor.
+            if utteranceId != 0, client.isCancelled(utteranceId) {
+                self.log.event("utterance_cancelled", ["stage": "inject"])
+                client.consumeCancellation(utteranceId)
+                return
+            }
             let injectStarted = Date()
             let outcome = self.injector.inject(text)
             let injectMs = self.elapsedMs(since: injectStarted)
@@ -805,6 +1084,8 @@ public final class RelayServer {
                     charCount: text.count
                 )
                 self.delegate?.relayServer(self, didDeliver: delivered)
+                // The utterance is fully handled; drop any cancel marker.
+                if utteranceId != 0 { client.consumeCancellation(utteranceId) }
             }
         }
     }
@@ -872,9 +1153,7 @@ public final class RelayServer {
             } else if requested == "B" && VirtualMicSink.findPreferredDevice() == nil {
                 result = CommandResult(ok: false, code: "backend_unavailable", detail: "未安装虚拟声卡")
             } else {
-                client.stream?.levelTimer?.cancel()
-                if client.stream?.backend == "B" { virtualSink.stop() }
-                client.stream = nil
+                releaseStream(of: client)
                 activeBackend = requested
                 snapshot.backend = requested
                 publish()
@@ -882,9 +1161,23 @@ public final class RelayServer {
                 result = CommandResult(ok: true, code: "ok", detail: requested)
             }
         case .cancel:
-            client.stream?.levelTimer?.cancel()
-            if client.stream?.backend == "B" { virtualSink.stop() }
-            client.stream = nil
+            releaseStream(of: client)
+            // Cancel the utterance even when the stream already stopped and
+            // recognition is still running (v1.1).
+            if client.cancelActiveUtterance() != nil {
+                // Tell the phone the recognition was dropped so it can leave
+                // the waiting state immediately instead of timing out.
+                sendResult(
+                    client,
+                    text: "",
+                    ok: false,
+                    reason: "cancelled",
+                    totalMs: 0,
+                    asrMs: 0,
+                    injectMs: 0,
+                    path: nil
+                )
+            }
             result = CommandResult(ok: true, code: "ok")
         case .copyLast:
             if lastText.isEmpty {
@@ -962,6 +1255,18 @@ public final class RelayServer {
 
     private func sendJSON<T: Encodable>(_ message: T, type: MessageType, to client: Client) {
         guard let data = try? JSONMessage.encode(message) else { return }
+        let limit = type.isExtended ? Frame.maxPayload - 1 : Frame.maxPayload
+        if data.count > limit {
+            // Truncating JSON produces invalid JSON on the wire; drop the
+            // message and report it instead so the phone shows a clear error.
+            log.event("frame_payload_too_large", ["bytes": data.count, "type": String(describing: type)])
+            if type != .error,
+               let fallback = try? JSONMessage.encode(ErrorMessage(code: ErrorCode.messageTooLarge, message: "消息超过帧长度上限，已丢弃")),
+               fallback.count <= Frame.maxPayload {
+                send(Frame(type: .error, payload: fallback), to: client)
+            }
+            return
+        }
         send(Frame(type: type, payload: data), to: client)
     }
 
@@ -982,7 +1287,7 @@ public final class RelayServer {
             backend: snapshot.backend,
             model: asr.state == .ready ? "已加载" : "未加载",
             connected: client.authed,
-            port: settings.port,
+            port: snapshotSettings().port,
             focus: target.detail,
             editable: target.editable
         )
@@ -991,7 +1296,7 @@ public final class RelayServer {
 
     /// ⌘Tab activation completes asynchronously; read the front app once it settles.
     private func sendStateSoon(to client: Client, after delay: TimeInterval = 0.45) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.sendState(to: client)
         }
     }
@@ -1048,8 +1353,8 @@ public final class RelayServer {
         return "VoiceRelay-\(host)"
     }
 
-    private static func txtRecord(version: Int, mid: String, port: Int, name: String) -> Data {
-        let entries = ["v": "\(version)", "mid": mid, "port": "\(port)", "name": name]
+    private static func txtRecord(version: Int, mid: String, port: Int, name: String, fingerprint: String, legacyPort: Int) -> Data {
+        let entries = ["v": "\(version)", "mid": mid, "port": "\(port)", "name": name, "fp": fingerprint, "lp": "\(legacyPort)"]
         var data = Data()
         for (key, value) in entries.sorted(by: { $0.key < $1.key }) {
             let string = "\(key)=\(value)"
@@ -1060,31 +1365,21 @@ public final class RelayServer {
         return data
     }
 
-    private static func localIPv4() -> String? {
-        var address: String?
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
-        defer { freeifaddrs(ifaddr) }
-        var pointer: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = pointer {
-            let interface = current.pointee
-            if interface.ifa_addr.pointee.sa_family == UInt8(AF_INET) {
-                let name = String(cString: interface.ifa_name)
-                if name.hasPrefix("en") || name.hasPrefix("bridge") {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    if getnameinfo(interface.ifa_addr, socklen_t(interface.ifa_addr.pointee.sa_len),
-                                   &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
-                        let value = String(cString: hostname)
-                        if !value.hasPrefix("127.") {
-                            address = value
-                            break
-                        }
-                    }
-                }
+    private static func localAddresses() -> [LocalAddress] {
+        LocalAddressEnumerator.all()
+    }
+
+    private static func remoteHost(_ endpoint: NWEndpoint?) -> String? {
+        guard let endpoint else { return nil }
+        if case let .hostPort(host, _) = endpoint {
+            switch host {
+            case .ipv4(let value): return "\(value)"
+            case .ipv6(let value): return "\(value)"
+            case .name(let value, _): return value
+            @unknown default: return nil
             }
-            pointer = interface.ifa_next
         }
-        return address
+        return nil
     }
 }
 
@@ -1093,16 +1388,90 @@ public final class RelayServer {
 private final class Client {
     let id = UUID()
     let connection: NWConnection
+    let source: String
+    let isPrivate: Bool
+    let secure: Bool
     var decoder = FrameDecoder()
     var hello: HelloMessage?
     var challenge = Data()
     var authed = false
     var sessionId = ""
-    var stream: StreamState?
     var lastCommandCounter: UInt32 = 0
+    var authTimer: DispatchSourceTimer?
 
-    init(connection: NWConnection) {
+    /// The server queue owns connection setup, but ASR/inject callbacks (and the
+    /// cancel command) read these fields from other queues. Guard them with one
+    /// lock instead of relying on queue confinement.
+    private let stateLock = NSLock()
+    private var storedStream: StreamState?
+    private var activeUtteranceId = 0
+    private var nextUtteranceId = 0
+    private var cancelledUtterances = Set<Int>()
+
+    init(connection: NWConnection, source: String, isPrivate: Bool, secure: Bool) {
         self.connection = connection
+        self.source = source
+        self.isPrivate = isPrivate
+        self.secure = secure
+    }
+
+    var stream: StreamState? {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return storedStream
+        }
+        set {
+            stateLock.lock()
+            storedStream = newValue
+            stateLock.unlock()
+        }
+    }
+
+    func takeStream() -> StreamState? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let value = storedStream
+        storedStream = nil
+        return value
+    }
+
+    func beginUtterance() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        nextUtteranceId += 1
+        activeUtteranceId = nextUtteranceId
+        return activeUtteranceId
+    }
+
+    func finishUtterance(_ id: Int) {
+        stateLock.lock()
+        if activeUtteranceId == id { activeUtteranceId = 0 }
+        stateLock.unlock()
+    }
+
+    /// Marks the running utterance as cancelled and returns its id, or nil when
+    /// nothing is running.
+    func cancelActiveUtterance() -> Int? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let id = activeUtteranceId
+        guard id != 0 else { return nil }
+        cancelledUtterances.insert(id)
+        activeUtteranceId = 0
+        return id
+    }
+
+    func isCancelled(_ id: Int) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return cancelledUtterances.contains(id)
+    }
+
+    func consumeCancellation(_ id: Int) {
+        stateLock.lock()
+        cancelledUtterances.remove(id)
+        stateLock.unlock()
     }
 }
 
@@ -1121,7 +1490,8 @@ private final class StreamState {
     var levelTimer: DispatchSourceTimer?
     var receivedAudio = false
     var partialEnabled = false
-    var partialInFlight = false
+    private let partialLock = NSLock()
+    private var partialInFlight = false
     var lastPartialAt = Date.distantPast
     var partialCoveredSamples = 0
     var lastPartial = ""
@@ -1129,6 +1499,22 @@ private final class StreamState {
     init(codec: String, backend: String = "A") {
         self.codec = codec
         self.backend = backend
+    }
+
+    /// Atomic check-and-set: the server queue starts previews while the ASR
+    /// queue clears the flag, so a plain Bool would race.
+    func beginPartial() -> Bool {
+        partialLock.lock()
+        defer { partialLock.unlock() }
+        if partialInFlight { return false }
+        partialInFlight = true
+        return true
+    }
+
+    func endPartial() {
+        partialLock.lock()
+        partialInFlight = false
+        partialLock.unlock()
     }
 }
 

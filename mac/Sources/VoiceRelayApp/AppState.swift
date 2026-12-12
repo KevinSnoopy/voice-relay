@@ -62,6 +62,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
     @Published var settings: AppSettings
     @Published var permissions: [String: Permissions.Status] = [:]
     @Published var pairingCode: String = "------"
+    @Published var pairedDevices: [PairedDevice] = []
     @Published var lastError: String?
     @Published var showOnboardingOnLaunch = false
     @Published var modelLoading = true
@@ -79,11 +80,15 @@ final class AppState: ObservableObject, RelayServerDelegate {
     @Published var aiKeyPresent = false
     @Published var updateAvailable: String?
     @Published var todayDeliveries = 0
+    /// Cross-window navigation intent: settings window jumps to this section id.
+    @Published var requestedSettingsSection: String?
 
     private(set) var server: RelayServer!
     private(set) var screenServer: ScreenShareServer?
     private let holder = ModelHolder()
     private let pairing: PairingStore
+    private let devices = PairedDeviceStore()
+    private let tlsIdentity: TLSIdentity?
     private let ble: BLEBridge
     private let screenPrefsBox: ScreenPreferencesBox
     private let overlay = LevelOverlayController()
@@ -95,7 +100,32 @@ final class AppState: ObservableObject, RelayServerDelegate {
     private var terminateObserver: NSObjectProtocol?
 
     var pairingHost: String { server.localIPv4Address ?? "127.0.0.1" }
+    var pairingHosts: [String] {
+        server.localAddressList.map { $0.display(port: server.port) }
+    }
+    var legacyPairingAddress: String { "\(pairingHost):\(server.legacyPort)" }
+    var tlsFingerprintDisplay: String { tlsIdentity?.displayFingerprint ?? "TLS 身份不可用" }
+    var publicIPv6Address: String? { server.publicIPv6Addresses.first?.ip }
     var runningFromBuildDirectory: Bool { Bundle.main.bundlePath.contains("/build/") }
+
+    func beginPairing() {
+        server.beginPairingSession()
+        pairingRevision += 1
+    }
+
+    func setRemoteAccess(_ enabled: Bool) {
+        settings.remoteAccessEnabled = enabled
+        saveSettings()
+    }
+
+    func refreshPairedDevices() {
+        pairedDevices = devices.all
+    }
+
+    func revokePairedDevice(_ deviceID: String) {
+        devices.revoke(deviceID)
+        refreshPairedDevices()
+    }
 
     var aiStatusLabel: String {
         guard aiKeyPresent, !settings.aiBaseURL.trimmingCharacters(in: .whitespaces).isEmpty else {
@@ -110,14 +140,26 @@ final class AppState: ObservableObject, RelayServerDelegate {
         if let port = UserDefaults.standard.object(forKey: "VoiceRelayPort") as? Int { loaded.port = port }
         self.settings = loaded
         self.pairing = PairingStore()
+        self.tlsIdentity = try? TLSIdentity.loadOrCreate()
         self.ble = BLEBridge(port: loaded.port)
         self.launchAtLogin = LaunchAtLogin.isEnabled
         let prefsBox = ScreenPreferencesBox()
         prefsBox.value = Self.screenPreferences(from: loaded)
         self.screenPrefsBox = prefsBox
         let log = RelayLog.shared
-        self.server = RelayServer(settings: loaded, asr: holder, pairing: pairing, log: log)
+        self.server = RelayServer(
+            settings: loaded,
+            asr: holder,
+            pairing: pairing,
+            log: log,
+            devices: devices,
+            tlsIdentity: tlsIdentity
+        )
         server.delegate = self
+        if tlsIdentity == nil {
+            log.event("tls_identity_failed", [:])
+        }
+        pairedDevices = devices.all
         let screenPort = UInt16(min(65535, max(1024, loaded.port + 1)))
         self.screenServer = ScreenShareServer(port: screenPort, pairing: pairing, log: log, preferences: { prefsBox.value })
         screenServer?.onActiveChange = { [weak self] active in
@@ -185,6 +227,12 @@ final class AppState: ObservableObject, RelayServerDelegate {
 
     func requestAccessibility() {
         Permissions.requestAccessibilityPrompt()
+    }
+
+    /// Open the settings window focused on the permissions page (v1.1 P0).
+    func openPermissions() {
+        requestedSettingsSection = "permissions"
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func setBLE(_ enabled: Bool) {
@@ -329,6 +377,7 @@ final class AppState: ObservableObject, RelayServerDelegate {
     func saveSettings() {
         settings.save()
         UserDefaults.standard.set(settings.port, forKey: "VoiceRelayPort")
+        server.apply(settings)
         if !settings.showOverlay { overlay.update(level: 0, visible: false) }
         screenPrefsBox.value = Self.screenPreferences(from: settings)
         server.configureTextProcessing(TextProcessingConfig(

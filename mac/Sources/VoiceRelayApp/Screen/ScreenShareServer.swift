@@ -119,6 +119,15 @@ final class ScreenShareServer {
     }
 
     private func accept(_ connection: NWConnection) {
+        // P4 (TLS + device signatures) is not implemented yet, so this v1
+        // channel stays private-network only. A public source must never reach
+        // the 6-digit HMAC path.
+        let source = Self.remoteHost(connection.endpoint) ?? "unknown"
+        guard AddressClassifier.isPrivate(source) else {
+            log.event("screen_client_public_rejected", ["source": source])
+            connection.cancel()
+            return
+        }
         let client = ScreenClient(connection: connection)
         clients[ObjectIdentifier(client)] = client
         log.event("screen_client_connected", ["id": client.id.uuidString])
@@ -307,6 +316,19 @@ final class ScreenShareServer {
         client.session?.stop()
         client.session = nil
         log.event("screen_client_disconnected", ["id": client.id.uuidString])
+    }
+
+    private static func remoteHost(_ endpoint: NWEndpoint?) -> String? {
+        guard let endpoint else { return nil }
+        if case let .hostPort(host, _) = endpoint {
+            switch host {
+            case .ipv4(let value): return "\(value)"
+            case .ipv6(let value): return "\(value)"
+            case .name(let value, _): return value
+            @unknown default: return nil
+            }
+        }
+        return nil
     }
 }
 

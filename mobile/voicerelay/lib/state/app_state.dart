@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -9,8 +10,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/recorder.dart';
 import '../protocol/client.dart';
+import '../protocol/wire.dart';
 import '../services/status_notifications.dart';
+import '../transport/tls_pinning.dart';
+import 'device_identity.dart';
 import 'history_entry.dart';
+import 'legacy_code_store.dart';
 import 'saved_device.dart';
 import '../transport/ble_transport.dart';
 
@@ -102,6 +107,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String partialText = '';
   List<String> quickPhrases = <String>['收到，我看一下。', '好的，马上处理。', '我在开会，稍后回复。'];
 
+  DeviceIdentity? _identity;
   Timer? _ticker;
   bool _cancelBySwipe = false;
   bool _recordingStarting = false;
@@ -160,7 +166,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final prefs = await SharedPreferences.getInstance();
     host = prefs.getString('host') ?? '';
     port = prefs.getInt('port') ?? 8787;
-    code = prefs.getString('code') ?? '';
+    // v1 pairing codes are bearer secrets; migrate any value left in
+    // SharedPreferences by older builds into the platform keystore.
+    final legacyPrefsCode = prefs.getString('code');
+    final secureCode = await LegacyCodeStore.loadActiveCode();
+    if (legacyPrefsCode != null && legacyPrefsCode.isNotEmpty) {
+      if (secureCode == null) {
+        await LegacyCodeStore.saveActiveCode(legacyPrefsCode);
+      }
+      await prefs.remove('code');
+    }
+    code = secureCode ?? legacyPrefsCode ?? '';
     deviceMid = prefs.getString('deviceMid') ?? '';
     if (deviceMid.isEmpty) {
       deviceMid = 'flutter-${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}';
@@ -184,10 +200,32 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     history = HistoryEntry.decodeList(prefs.getString('history'));
     savedDevices = SavedDevice.decodeList(prefs.getString('savedDevices'));
+    await _migrateLegacyDeviceCodes(prefs);
     if (host.isNotEmpty) {
       screen = AppScreen.home;
     }
     notifyListeners();
+  }
+
+  /// Older builds serialized v1 codes inside `savedDevices`. Move them into the
+  /// keystore, hydrate them into memory for reconnects, and rewrite the list
+  /// without plaintext codes.
+  Future<void> _migrateLegacyDeviceCodes(SharedPreferences prefs) async {
+    final stored = await LegacyCodeStore.loadDeviceCodes();
+    var changed = false;
+    for (final device in savedDevices) {
+      if (device.code.isNotEmpty) {
+        stored[device.id] = device.code;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await LegacyCodeStore.saveDeviceCodes(stored);
+      await prefs.setString('savedDevices', SavedDevice.encodeList(savedDevices));
+    }
+    savedDevices = savedDevices
+        .map((device) => device.isV2 ? device : device.copyWith(code: stored[device.id] ?? ''))
+        .toList();
   }
 
   @override
@@ -239,7 +277,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('host', host);
       await prefs.setInt('port', port);
-      await prefs.setString('code', code);
+      await LegacyCodeStore.saveActiveCode(code);
+      await prefs.remove('code');
       await _rememberDevice(host: host, port: port, code: code, name: macName);
       return true;
     } catch (e) {
@@ -283,7 +322,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(_requestNotificationPermission());
       _syncStatusNotification();
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('code', code);
+      await LegacyCodeStore.saveActiveCode(code);
+      await prefs.remove('code');
       await prefs.setString('bleDevice', bleDeviceId);
       return true;
     } catch (e) {
@@ -341,6 +381,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _rememberDevice({required String host, required int port, required String code, String name = ''}) async {
     if (host.isEmpty) return;
     final device = SavedDevice(host: host, port: port, code: code, name: name.isEmpty ? host : name);
+    final codes = await LegacyCodeStore.loadDeviceCodes();
+    codes[device.id] = code;
+    await LegacyCodeStore.saveDeviceCodes(codes);
+    await _upsertSavedDevice(device);
+  }
+
+  /// Keeps one record per device, newest first, bounded to the last 10.
+  Future<void> _upsertSavedDevice(SavedDevice device) async {
     savedDevices.removeWhere((item) => item.id == device.id);
     savedDevices.insert(0, device);
     if (savedDevices.length > 10) {
@@ -352,11 +400,285 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> connectSaved(SavedDevice device) {
-    return connect(address: device.host, newPort: device.port, newCode: device.code);
+    if (device.isV2) return _connectV2(device);
+    return connect(address: device.host, newPort: device.port, newCode: device.code, name: device.name);
+  }
+
+  Future<DeviceIdentity?> _ensureIdentity() async {
+    if (_identity != null) return _identity;
+    try {
+      _identity = await DeviceIdentity.loadOrCreate();
+      return _identity;
+    } catch (e) {
+      error = '本机安全存储不可用，无法建立设备身份：$e';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<bool> _connectV2(SavedDevice device) async {
+    final identity = await _ensureIdentity();
+    final fingerprint = device.fingerprint;
+    if (identity == null) return false;
+    if (fingerprint == null || fingerprint.isEmpty) {
+      error = '这条设备记录缺少证书指纹，请重新扫码配对';
+      notifyListeners();
+      return false;
+    }
+    await _resetRecording();
+    busy = true;
+    error = null;
+    phase = Phase.connecting;
+    notifyListeners();
+    try {
+      final winner = await _pickAddress(device.orderedAddresses, fingerprint);
+      if (winner == null) {
+        throw RelayException('连不上 ${device.label} 的任何一个地址');
+      }
+      final credentials = V2Credentials(
+        fingerprint: fingerprint,
+        publicKeyBase64: identity.publicKeyBase64,
+        name: '语音遥控',
+        deviceId: device.deviceId,
+        signAuth: (mid, challenge) => identity.signAuth(mid: mid, challenge: challenge),
+        pairProof: (secret, mid, challenge) => identity.pairProof(secret: secret, mid: mid, challenge: challenge),
+      );
+      await client.connectV2(
+        host: winner.host,
+        port: winner.port,
+        credentials: credentials,
+        name: '语音遥控',
+        mid: deviceMid,
+      );
+      await client.enableOpus();
+      macName = client.macName;
+      transportLabel = client.transportName;
+      host = winner.host;
+      port = winner.port;
+      phase = Phase.connected;
+      screen = AppScreen.home;
+      markLocalNetworkVerified();
+      unawaited(_requestNotificationPermission());
+      _syncStatusNotification();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('host', host);
+      await prefs.setInt('port', port);
+      await prefs.remove('code');
+      await _rememberConnected(device, winner);
+      return true;
+    } catch (e) {
+      phase = Phase.disconnected;
+      error = e.toString();
+      return false;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Scan-to-pair v2: the secret is single-use, so only one full handshake is
+  /// attempted after a TLS reachability probe picks the address.
+  Future<bool> pairScannedV2({
+    required String host,
+    required int port,
+    required String fingerprint,
+    required String secret,
+    required List<SavedAddress> addresses,
+    String name = '',
+  }) async {
+    final identity = await _ensureIdentity();
+    if (identity == null) return false;
+    await _resetRecording();
+    busy = true;
+    error = null;
+    phase = Phase.connecting;
+    notifyListeners();
+    try {
+      final primary = SavedAddress(
+        host: host,
+        port: port,
+        family: host.contains(':') ? 'ipv6' : 'ipv4',
+        scope: host.contains('%') ? 'linkLocal' : null,
+      );
+      final all = <SavedAddress>[primary, ...addresses];
+      final dedup = <SavedAddress>[];
+      for (final address in all) {
+        if (!dedup.any((item) => item.host == address.host && item.port == address.port)) {
+          dedup.add(address);
+        }
+      }
+      final winner = await _pickAddress(dedup, fingerprint);
+      if (winner == null) {
+        throw RelayException('连不上二维码里的地址，请确认手机与 Mac 在同一网络');
+      }
+      final credentials = V2Credentials(
+        fingerprint: fingerprint,
+        publicKeyBase64: identity.publicKeyBase64,
+        name: '语音遥控',
+        pairSecretBase64Url: secret,
+        signAuth: (mid, challenge) => identity.signAuth(mid: mid, challenge: challenge),
+        pairProof: (secret, mid, challenge) => identity.pairProof(secret: secret, mid: mid, challenge: challenge),
+      );
+      await client.connectV2(
+        host: winner.host,
+        port: winner.port,
+        credentials: credentials,
+        name: '语音遥控',
+        mid: deviceMid,
+      );
+      await client.enableOpus();
+      final deviceId = client.pairedDeviceId;
+      if (deviceId.isEmpty) throw RelayException('配对失败：没有拿到设备 ID');
+      macName = client.macName;
+      transportLabel = client.transportName;
+      host = winner.host;
+      port = winner.port;
+      final device = SavedDevice(
+        host: winner.host,
+        port: winner.port,
+        code: '',
+        name: name.isNotEmpty ? name : client.macName,
+        deviceId: deviceId,
+        fingerprint: fingerprint,
+        addresses: dedup,
+        lastGood: winner.host,
+      );
+      await _upsertSavedDevice(device);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('host', host);
+      await prefs.setInt('port', port);
+      await prefs.remove('code');
+      code = '';
+      phase = Phase.connected;
+      screen = AppScreen.home;
+      markLocalNetworkVerified();
+      unawaited(_requestNotificationPermission());
+      _syncStatusNotification();
+      return true;
+    } catch (e) {
+      phase = Phase.disconnected;
+      error = e.toString();
+      return false;
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _rememberConnected(SavedDevice original, SavedAddress winner) => _upsertSavedDevice(
+        original.copyWith(host: winner.host, port: winner.port, code: '', lastGood: winner.host),
+      );
+
+  /// Probes addresses in plan order: last good, then IPv6 (GUA/ULA) with IPv4
+  /// joining after 250 ms, then link-local. Total budget is 8 seconds.
+  Future<SavedAddress?> _pickAddress(List<SavedAddress> addresses, String fingerprint) async {
+    if (addresses.isEmpty) return null;
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    final probed = <String>{};
+    bool fresh(SavedAddress address) => probed.add('${address.host}:${address.port}');
+
+    Duration remaining() {
+      final left = deadline.difference(DateTime.now());
+      return left.isNegative ? Duration.zero : left;
+    }
+
+    Future<bool> probe(SavedAddress address) async {
+      final budget = remaining();
+      if (budget == Duration.zero) return false;
+      final expected = normalizeCertificateFingerprint(fingerprint);
+      if (expected.isEmpty) return false;
+      final timeout = budget < const Duration(seconds: 2) ? budget : const Duration(seconds: 2);
+      try {
+        final target = await _probeHost(address.host);
+        final socket = await SecureSocket.connect(
+          target,
+          address.port,
+          timeout: timeout,
+          onBadCertificate: (certificate) => certificateMatchesFingerprint(certificate, expected),
+        );
+        // A platform-trusted certificate never reaches onBadCertificate, so
+        // verify the pinned fingerprint again after the handshake.
+        if (!certificateMatchesFingerprint(socket.peerCertificate, expected)) {
+          socket.destroy();
+          return false;
+        }
+        await socket.close();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    final first = addresses.first;
+    if (fresh(first) && await probe(first)) return first;
+
+    final v6 = addresses.where((a) => fresh(a) && a.isIPv6 && !a.isLinkLocal).toList();
+    final v4 = addresses.where((a) => fresh(a) && !a.isIPv6).toList();
+    final link = addresses.where((a) => fresh(a) && a.isLinkLocal).toList();
+    final completer = Completer<SavedAddress?>();
+    final timer = Timer(remaining(), () {
+      if (!completer.isCompleted) completer.complete(null);
+    });
+
+    Future<void> run(List<SavedAddress> group, Duration delay) async {
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      for (final address in group) {
+        if (completer.isCompleted) return;
+        if (await probe(address) && !completer.isCompleted) {
+          completer.complete(address);
+          return;
+        }
+      }
+    }
+
+    unawaited(run(v6, Duration.zero));
+    unawaited(run(v4, const Duration(milliseconds: 250)));
+    unawaited(run(link, const Duration(seconds: 2)));
+    final winner = await completer.future;
+    timer.cancel();
+    if (winner != null) return winner;
+    return null;
+  }
+
+  /// The QR carries the Mac's interface zone (`%en0`), which does not exist on
+  /// Android (`wlan0`). Rewrite it to a local IPv6-capable interface before
+  /// connecting, otherwise every link-local probe fails on Android.
+  Future<String> _probeHost(String host) async {
+    final zoneIndex = host.indexOf('%');
+    if (zoneIndex < 0) return host;
+    final bare = host.substring(0, zoneIndex);
+    final preferred = host.substring(zoneIndex + 1);
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv6,
+        includeLinkLocal: true,
+      );
+      NetworkInterface? match;
+      for (final interface in interfaces) {
+        if (interface.name == preferred) {
+          match = interface;
+          break;
+        }
+      }
+      if (match == null) {
+        for (final interface in interfaces) {
+          if (interface.addresses.any((address) => address.isLinkLocal)) {
+            match = interface;
+            break;
+          }
+        }
+      }
+      if (match != null) return '$bare%${match.name}';
+    } catch (_) {}
+    return host;
   }
 
   Future<void> removeSavedDevice(String id) async {
     savedDevices = savedDevices.where((item) => item.id != id).toList();
+    final codes = await LegacyCodeStore.loadDeviceCodes();
+    if (codes.remove(id) != null) {
+      await LegacyCodeStore.saveDeviceCodes(codes);
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('savedDevices', SavedDevice.encodeList(savedDevices));
     notifyListeners();
@@ -566,6 +888,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         await prefs.setString('recentText', recentText);
       }
     } catch (e) {
+      if (e is RecognitionCancelled) {
+        // The user cancelled; fall back to idle without an error banner.
+        phase = connected ? Phase.connected : Phase.disconnected;
+        error = null;
+        _syncStatusNotification();
+        notifyListeners();
+        return;
+      }
       phase = connected ? Phase.failed : Phase.disconnected;
       error = connected ? e.toString() : '连接中断了，先检查 Mac 端是否在运行';
     }
@@ -634,6 +964,19 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     pendingMode = null;
     phase = connected ? Phase.connected : Phase.disconnected;
     notice = '已取消本次输入';
+    notifyListeners();
+  }
+
+  /// Cancel an in-flight recognition: the Mac drops the utterance and the
+  /// phone returns to the idle state instead of waiting for the timeout (v1.1).
+  Future<void> cancelRecognition() async {
+    if (phase != Phase.recognizing) return;
+    await client.cancelRecognition();
+    if (phase != Phase.recognizing) return;
+    phase = connected ? Phase.connected : Phase.disconnected;
+    error = null;
+    notice = '已取消这次输入';
+    _syncStatusNotification();
     notifyListeners();
   }
 
@@ -745,7 +1088,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     try {
-      final ack = await client.sendCommand(0x11, args: <String, dynamic>{'text': trimmed});
+      final ack = await client.sendCommand(CommandSubtype.clipboardSetText, args: <String, dynamic>{'text': trimmed});
       final ok = ack['ok'] == true;
       if (!ok) error = '写入失败：${ack['code'] ?? '未知错误'}';
       return ok;
@@ -765,7 +1108,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       return null;
     }
     try {
-      final ack = await client.sendCommand(0x12);
+      final ack = await client.sendCommand(CommandSubtype.clipboardGetText);
       if (ack['ok'] == true) {
         return ack['detail'] as String?;
       }
@@ -832,12 +1175,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notice = '正在发送…';
     notifyListeners();
     var result = QuickCommandResult(ok: false, message: '操作失败', subtype: subtype);
-    final isAppSwitch = subtype == 0x01 || subtype == 0x0B || subtype == 0x0C || subtype == 0x0D;
+    final isAppSwitch = CommandSubtype.isAppSwitch(subtype);
     try {
       final ack = await client.sendCommand(
         subtype,
         args: args,
-        timeout: Duration(seconds: isAppSwitch || subtype == 0x0E ? 8 : 4),
+        timeout: Duration(seconds: isAppSwitch || subtype == CommandSubtype.activateFocus ? 8 : 4),
       );
       final detail = ack['detail'] as String?;
       final ok = ack['ok'] == true;

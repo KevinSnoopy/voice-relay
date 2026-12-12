@@ -12,4 +12,5 @@ for _ in $(seq 1 90); do
   grep -q "监听" /tmp/voicerelay-e2e.log 2>/dev/null && break
   sleep 1
 done
-./.build/debug/vrphone --code "$CODE" --say "$TEXT" --timeout 30
+# vrphone speaks the v1 plaintext protocol; 8789 is the LAN-only legacy listener.
+./.build/debug/vrphone --port 8789 --code "$CODE" --say "$TEXT" --timeout 30

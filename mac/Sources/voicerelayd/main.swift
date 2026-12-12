@@ -109,7 +109,15 @@ do {
 }
 
 let pairing = PairingStore(fixedCode: options.pairingCode, persist: options.pairingCode == nil)
-let server = RelayServer(settings: settings, asr: engine, pairing: pairing)
+let identity = try? TLSIdentity.loadOrCreate()
+if identity == nil, !options.quiet { print("[警告] TLS 身份不可用，只监听旧版局域网端口") }
+let server = RelayServer(
+    settings: settings,
+    asr: engine,
+    pairing: pairing,
+    devices: PairedDeviceStore(),
+    tlsIdentity: identity
+)
 let daemon = Daemon(server: server)
 server.delegate = daemon
 

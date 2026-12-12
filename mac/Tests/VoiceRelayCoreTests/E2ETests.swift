@@ -18,6 +18,20 @@ final class E2ETests: XCTestCase {
         }
     }
 
+    /// Mock ASR that is slow on purpose, so a cancel can arrive while the
+    /// recognition is still running (v1.1).
+    private final class SlowASR: ASREngine {
+        var state: ASRState = .ready
+        var modelLabel = "SlowASR"
+        var nextText = "你好世界"
+        var delay: TimeInterval = 0.4
+
+        func transcribe(_ samples: [Float], sampleRate: Int) throws -> ASRResult {
+            Thread.sleep(forTimeInterval: delay)
+            return ASRResult(text: nextText, asrMs: 3, audioSeconds: Double(samples.count) / Double(sampleRate))
+        }
+    }
+
     private final class RecordingInjector: TextInjecting {
         private let lock = NSLock()
         private var stored: [String] = []
@@ -128,14 +142,15 @@ final class E2ETests: XCTestCase {
         let settings: AppSettings
     }
 
-    private func startScenario() throws -> Scenario {
+    private func startScenario(asr: ASREngine = MockASR()) throws -> Scenario {
         var settings = AppSettings()
         settings.port = Int.random(in: 21000..<40000)
+        settings.legacyPort = settings.port + 1
         let pairing = PairingStore(fixedCode: "123456", persist: false)
         let injector = RecordingInjector()
         let server = RelayServer(
             settings: settings,
-            asr: MockASR(),
+            asr: asr,
             pairing: pairing,
             log: RelayLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("vr-e2e-\(UUID().uuidString)")),
             injector: injector
@@ -146,7 +161,7 @@ final class E2ETests: XCTestCase {
     }
 
     private func authenticatedClient(settings: AppSettings) throws -> TestClient {
-        let client = TestClient(port: UInt16(settings.port))
+        let client = TestClient(port: UInt16(settings.legacyPort))
         client.connect()
         client.waitReady()
 
@@ -234,10 +249,42 @@ final class E2ETests: XCTestCase {
         XCTAssertEqual(scenario.injector.texts, ["你好世界"])
     }
 
+    /// Cancelling while the recognition is still running must drop the
+    /// utterance: the text must never reach the user's cursor (v1.1).
+    func testCancelDuringRecognitionDoesNotInject() throws {
+        let scenario = try startScenario(asr: SlowASR())
+        defer { scenario.server.stop() }
+        let client = try authenticatedClient(settings: scenario.settings)
+        defer { client.close() }
+
+        client.send(Frame(type: .streamStart, payload: try JSONMessage.encode(StreamStartMessage())))
+        client.send(Frame(type: .audio, payload: audioPayload(samples: [Float](repeating: 0.05, count: 1600))))
+        client.send(Frame(type: .streamStop, payload: try JSONMessage.encode(StreamStopMessage(n: 1))))
+
+        // The Mac answers the cancel right away so the phone can leave the
+        // waiting state, then the slow ASR finishes and must be ignored.
+        Thread.sleep(forTimeInterval: 0.1)
+        var command = Data([0x07])
+        var counter = UInt32(1).littleEndian
+        withUnsafeBytes(of: &counter) { command.append(contentsOf: $0) }
+        command.append(try JSONMessage.encode(CommandArgs()))
+        client.send(Frame(type: .command, payload: command))
+
+        // Give the slow ASR time to finish; nothing may be injected.
+        Thread.sleep(forTimeInterval: 1.0)
+        XCTAssertTrue(scenario.injector.texts.isEmpty, "cancelled recognition must not inject")
+
+        // The phone is told the utterance was dropped.
+        let resultFrame = try client.wait(.result, timeout: 10)
+        let result = try JSONMessage.decode(ResultMessage.self, from: resultFrame.payload)
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.reason, "cancelled")
+    }
+
     func testWrongPairingCodeIsRejected() throws {
         let scenario = try startScenario()
         defer { scenario.server.stop() }
-        let client = TestClient(port: UInt16(scenario.settings.port))
+        let client = TestClient(port: UInt16(scenario.settings.legacyPort))
         client.connect()
         client.waitReady()
         defer { client.close() }

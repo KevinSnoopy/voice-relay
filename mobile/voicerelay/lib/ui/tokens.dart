@@ -6,13 +6,21 @@ class VRTokens {
   const VRTokens._();
 
   // Colors
-  static const Color brandPrimary = Color(0xFF2563EB);
-  static const Color brandPrimaryLight = Color(0xFF3B82F6);
-  static const Color background = Color(0xFFF8FAFC);
+  static const Color brandPrimary = Color(0xFF4338CA);
+  static const Color brandPrimaryLight = Color(0xFF6366F1);
+  static const Color background = Color(0xFFFBFAF7);
   static const Color surface = Color(0xFFFFFFFF);
-  static const Color ink = Color(0xFF0F172A);
-  static const Color muted = Color(0xFF64748B);
-  static const Color border = Color(0xFFE2E8F0);
+  static const Color ink = Color(0xFF1C1917);
+  static const Color muted = Color(0xFF57534E);
+  static const Color border = Color(0xFFE8E4DC);
+  static const Color accentSoft = Color(0xFFEEF0FF);
+
+  // Dark theme (warm paper inverted), follows system brightness (v1.1).
+  static const Color darkBackground = Color(0xFF1C1917);
+  static const Color darkSurface = Color(0xFF292524);
+  static const Color darkInk = Color(0xFFFBFAF7);
+  static const Color darkMuted = Color(0xFFA8A29E);
+  static const Color darkBorder = Color(0xFF44403C);
   static const Color success = Color(0xFF10B981);
   static const Color recording = Color(0xFFF43F5E);
   static const Color warning = Color(0xFFF59E0B);
@@ -52,7 +60,7 @@ class VRTokens {
 
   // Typography
   static const double fontTitle = 20;
-  static const double fontSection = 13;
-  static const double fontBody = 12;
-  static const double fontCaption = 10;
+  static const double fontSection = 14;
+  static const double fontBody = 14;
+  static const double fontCaption = 11;
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../state/app_state.dart';
+import '../state/saved_device.dart';
 import 'theme.dart';
 
 class ScanScreen extends StatefulWidget {
@@ -45,11 +46,47 @@ class _ScanScreenState extends State<ScanScreen> {
         final port = (map['port'] as num?)?.toInt() ?? 8787;
         final code = map['tok'] as String?;
         final exp = (map['exp'] as num?)?.toInt();
-        if (ip == null || code == null) continue;
+        final version = (map['v'] as num?)?.toInt();
+        final fingerprint = map['fp'] as String?;
+        final secret = map['secret'] as String?;
         if (exp != null && exp < DateTime.now().millisecondsSinceEpoch ~/ 1000) {
           setState(() => _error = '二维码已过期，请在 Mac 上重新打开');
           return;
         }
+        if (version != null && version >= 2) {
+          if (fingerprint == null || fingerprint.isEmpty || secret == null || secret.isEmpty) continue;
+          final tlsPort = (map['tlsPort'] as num?)?.toInt() ?? port;
+          final addresses = <SavedAddress>[
+            for (final entry in (map['addrs'] as List<dynamic>? ?? const <dynamic>[]).whereType<Map<String, dynamic>>())
+              if ((entry['ip'] as String?)?.isNotEmpty == true)
+                SavedAddress(
+                  host: entry['ip'] as String,
+                  port: (entry['port'] as num?)?.toInt() ?? tlsPort,
+                  family: entry['family'] as String? ?? 'ipv4',
+                  scope: entry['scope'] as String?,
+                ),
+          ];
+          final primary = addresses.isNotEmpty ? addresses.first.host : ip;
+          if (primary == null || primary.isEmpty) continue;
+          _handled = true;
+          final ok = await widget.state.pairScannedV2(
+            host: primary,
+            port: tlsPort,
+            fingerprint: fingerprint,
+            secret: secret,
+            addresses: addresses,
+            name: map['name'] as String? ?? '',
+          );
+          if (!mounted) return;
+          if (ok) {
+            Navigator.of(context).pop();
+          } else {
+            _handled = false;
+            setState(() => _error = widget.state.error ?? '连接失败');
+          }
+          return;
+        }
+        if (ip == null || code == null) continue;
         _handled = true;
         final ok = await widget.state.connect(address: ip, newPort: port, newCode: code);
         if (!mounted) return;
@@ -60,6 +97,8 @@ class _ScanScreenState extends State<ScanScreen> {
           setState(() => _error = widget.state.error ?? '连接失败');
         }
       } catch (_) {
+        // A failed attempt must not lock the scanner forever.
+        _handled = false;
         // Not a VoiceRelay QR; keep scanning.
       }
     }

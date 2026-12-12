@@ -24,6 +24,53 @@ public struct HelloAckMessage: Codable, Equatable {
     public var perms: [String: Bool]
     public var challenge: String
     public var model: String
+    /// "sig" when the Mac accepts v2 device-signature AUTH.
+    public var auth: String? = nil
+}
+
+public struct PairMessage: Codable, Equatable {
+    public var devicePub: String
+    public var name: String
+    public var proof: String
+
+    enum CodingKeys: String, CodingKey {
+        case devicePub = "device_pub"
+        case name
+        case proof
+    }
+
+    public init(devicePub: String, name: String, proof: String) {
+        self.devicePub = devicePub
+        self.name = name
+        self.proof = proof
+    }
+}
+
+public struct PairOKMessage: Codable, Equatable {
+    public var deviceID: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+    }
+
+    public init(deviceID: String) {
+        self.deviceID = deviceID
+    }
+}
+
+public struct AuthV2Message: Codable, Equatable {
+    public var deviceID: String
+    public var sig: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case sig
+    }
+
+    public init(deviceID: String, sig: String) {
+        self.deviceID = deviceID
+        self.sig = sig
+    }
 }
 
 public struct AuthOKMessage: Codable, Equatable {
@@ -117,6 +164,9 @@ public enum ErrorCode {
     public static let protocolMismatch = 0x11
     public static let asrNotReady = 0x20
     public static let audioOverflow = 0x21
+    /// An encoded message exceeded the frame payload limit and was dropped
+    /// rather than sent as invalid (truncated) JSON.
+    public static let messageTooLarge = 0x22
     public static let noFocus = 0x30
     public static let secureInput = 0x31
     public static let unsupportedTarget = 0x32
