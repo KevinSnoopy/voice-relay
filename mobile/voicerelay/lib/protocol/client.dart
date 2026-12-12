@@ -68,8 +68,10 @@ class RelayResult {
   final String? path;
   final int? asrMs;
   final int? injectMs;
+
   /// Original ASR text before AI processing.
   final String? raw;
+
   /// Applied text mode (raw/punctuation/polish/work/programmer/translate).
   final String? mode;
 
@@ -92,6 +94,12 @@ class RelayResult {
 /// Implements docs/02 over any byte transport (TCP or BLE).
 /// V1 sends 16 kHz mono PCM16 in 40 ms frames; the Mac also accepts Opus.
 class VoiceRelayClient {
+  /// Legacy Macs expose the screen channel immediately after the control port.
+  /// New Macs advertise the actual port in HELLO_ACK.screenPort.
+  // Keep in sync with RelayProtocol.screenPortOffset on macOS.
+  static const int legacyScreenPortOffset = 1;
+  static const int maxBufferedFrames = 64;
+
   VoiceRelayClient({DateTime Function()? now}) : _now = now ?? DateTime.now;
 
   final DateTime Function() _now;
@@ -104,8 +112,9 @@ class VoiceRelayClient {
   final OpusFrameEncoder _opus = OpusFrameEncoder();
   bool _opusReady = false;
   Timer? _pingTimer;
+
   /// Completes when the user cancels an in-flight recognition (v1.1).
-  Completer<void>? _recognitionCancel;
+  final Set<Completer<void>> _recognitionCancels = <Completer<void>>{};
 
   String get codecLabel => _opusReady ? 'opus' : 'pcm16';
 
@@ -125,10 +134,13 @@ class VoiceRelayClient {
   int _packets = 0;
   int _audioMs = 0;
   int _cmdCounter = 0;
+  int _recognitionRequestCounter = 0;
   String _mid = '';
   String pairedDeviceId = '';
   bool _connected = false;
+  bool _requestIdsSupported = false;
   DateTime? _lastPongAt;
+
   /// Waits that must fail immediately when the socket closes.
   final Set<Completer<Frame>> _waiters = <Completer<Frame>>{};
   bool _socketClosed = true;
@@ -137,8 +149,10 @@ class VoiceRelayClient {
   String backend = 'A';
   String model = '';
   String transportName = '';
+  int screenPort = 0;
 
   void Function(int level)? onLevel;
+
   /// Live partial transcript pushed by the Mac while recording (opt-in).
   void Function(String text)? onPartial;
   void Function(String app, String bundleId, String focus, bool editable)? onFrontApp;
@@ -226,9 +240,11 @@ class VoiceRelayClient {
       final ackJson = decodeJson(ack.payload);
       final macVersion = (ackJson['v'] as num?)?.toInt();
       ensureProtocolVersion(macVersion);
+      _requestIdsSupported = ackJson['requestIds'] == true;
       macName = ackJson['name'] as String? ?? 'Mac';
       backend = ackJson['backend'] as String? ?? 'A';
       model = ackJson['model'] as String? ?? '';
+      screenPort = (ackJson['screenPort'] as num?)?.toInt() ?? 0;
       final challenge = base64Decode(ackJson['challenge'] as String);
       final macMid = ackJson['mid'] as String? ?? _mid;
       if (v2 != null && macVersion == 2) {
@@ -314,6 +330,8 @@ class VoiceRelayClient {
     // rather than after a transport close that may itself block.
     _connected = false;
     _socketClosed = true;
+    _requestIdsSupported = false;
+    pairedDeviceId = '';
     _lastPongAt = null;
     _failPendingWaits();
     await _subscription?.cancel();
@@ -328,6 +346,11 @@ class VoiceRelayClient {
 
   void startStream({bool livePreview = false}) {
     if (!_connected) throw RelayException('还没有连接 Mac');
+    // Legacy Macs cannot correlate late results. New Macs keep all RESULTs so
+    // a second concurrent request cannot discard the first request's response.
+    if (!_requestIdsSupported) {
+      _inbox.removeWhere((frame) => frame.type == MsgType.result);
+    }
     _pcm.clear();
     _audioSeq = 0;
     _packets = 0;
@@ -370,25 +393,28 @@ class VoiceRelayClient {
       _pcm.clear();
       _sendAudio(rest);
     }
+    final requestId = ++_recognitionRequestCounter;
     _sendJson(MsgType.streamStop, <String, dynamic>{
       'n': _packets,
       'mode': mode,
       'inject': inject,
       if (lang != null && lang.isNotEmpty) 'lang': lang,
+      if (_requestIdsSupported) 'requestId': requestId,
     });
     // The wait can be abandoned when the user cancels (v1.1).
     final cancel = Completer<void>();
-    _recognitionCancel = cancel;
+    _recognitionCancels.add(cancel);
     try {
-      final frame = await Future.any<Frame>([
-        _waitFor(MsgType.result, const Duration(seconds: 25)),
-        cancel.future.then<Frame>((_) => throw const RecognitionCancelled()),
-      ]);
+      final frame = await _waitFor(
+        MsgType.result,
+        const Duration(seconds: 25),
+        failOnError: false,
+        cancellation: cancel.future,
+        matches: !_requestIdsSupported ? null : (frame) => _jsonField(frame, 'requestId') == requestId,
+      );
       return RelayResult.fromJson(decodeJson(frame.payload));
     } finally {
-      if (identical(_recognitionCancel, cancel)) {
-        _recognitionCancel = null;
-      }
+      _recognitionCancels.remove(cancel);
     }
   }
 
@@ -396,9 +422,8 @@ class VoiceRelayClient {
   /// stop waiting for its result (v1.1). The command is best effort — the
   /// local wait is released immediately so the UI never blocks.
   Future<void> cancelRecognition() async {
-    final cancel = _recognitionCancel;
-    if (cancel != null && !cancel.isCompleted) {
-      cancel.complete();
+    for (final cancel in List<Completer<void>>.of(_recognitionCancels)) {
+      if (!cancel.isCompleted) cancel.complete();
     }
     unawaited(cancelStream());
   }
@@ -437,7 +462,21 @@ class VoiceRelayClient {
     builder.add(uint32le(counter));
     builder.add(encodeJson(args));
     _send(Frame(type: MsgType.command, payload: builder.toBytes()));
-    final frame = await _waitFor(MsgType.commandAck, timeout);
+    final frame = await _waitFor(
+      MsgType.commandAck,
+      timeout,
+      failOnError: false,
+      matches: (frame) {
+        final jsonSubtype = _jsonField(frame, 'sub');
+        if (jsonSubtype is! num || jsonSubtype.toInt() != subtype) {
+          return false;
+        }
+        final json = decodeJson(frame.payload);
+        // New Macs echo the command counter. Legacy Macs only provide `sub`,
+        // and are limited to the previous single-outstanding-command behavior.
+        return !_requestIdsSupported || (json['counter'] as num?)?.toInt() == counter;
+      },
+    );
     final json = decodeJson(frame.payload);
     if ((json['sub'] as num?)?.toInt() != subtype) {
       throw RelayException('指令回执不匹配');
@@ -445,14 +484,31 @@ class VoiceRelayClient {
     return json;
   }
 
-  Future<Frame> _waitFor(MsgType type, Duration timeout) {
-    final existing = _inbox.indexWhere((frame) => frame.type == type);
+  Object? _jsonField(Frame frame, String key) {
+    try {
+      return decodeJson(frame.payload)[key];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Frame> _waitFor(
+    MsgType type,
+    Duration timeout, {
+    bool failOnError = true,
+    bool Function(Frame frame)? matches,
+    Future<void>? cancellation,
+  }) {
+    bool accepts(Frame frame) => frame.type == type && (matches?.call(frame) ?? true);
+    final existing = _inbox.indexWhere(accepts);
     if (existing >= 0) {
       return Future<Frame>.value(_inbox.removeAt(existing));
     }
-    final errorIndex = _inbox.indexWhere((frame) => frame.type == MsgType.error || frame.type == MsgType.pairErr);
-    if (errorIndex >= 0) {
-      return Future<Frame>.error(_errorFromFrame(_inbox.removeAt(errorIndex)));
+    if (failOnError) {
+      final errorIndex = _inbox.indexWhere((frame) => frame.type == MsgType.error || frame.type == MsgType.pairErr);
+      if (errorIndex >= 0) {
+        return Future<Frame>.error(_errorFromFrame(_inbox.removeAt(errorIndex)));
+      }
     }
     final completer = Completer<Frame>();
     late StreamSubscription<Frame> subscription;
@@ -460,14 +516,28 @@ class VoiceRelayClient {
       return Future<Frame>.error(RelayException('连接已断开'));
     }
     _waiters.add(completer);
+    if (cancellation != null) {
+      unawaited(cancellation.then((_) {
+        if (!completer.isCompleted) {
+          completer.completeError(const RecognitionCancelled());
+        }
+      }));
+    }
     subscription = _frames.stream.listen((frame) {
       if (completer.isCompleted) return;
-      if (frame.type == type) {
+      final isError = failOnError && (frame.type == MsgType.error || frame.type == MsgType.pairErr);
+      // Broadcast delivery reaches every waiter synchronously. Only the first
+      // waiter may claim a queued response; otherwise two legacy same-subtype
+      // commands can both complete from one ack.
+      if ((frame.type == type || isError) && !_inbox.contains(frame)) return;
+      if (accepts(frame)) {
         final index = _inbox.indexOf(frame);
         if (index >= 0) _inbox.removeAt(index);
         completer.complete(frame);
         subscription.cancel();
-      } else if (frame.type == MsgType.error || frame.type == MsgType.pairErr) {
+      } else if (isError) {
+        final index = _inbox.indexOf(frame);
+        if (index >= 0) _inbox.removeAt(index);
         completer.completeError(_errorFromFrame(frame));
         subscription.cancel();
       }
@@ -547,6 +617,9 @@ class VoiceRelayClient {
           case MsgType.pairOK:
           case MsgType.pairErr:
             _inbox.add(frame);
+            if (_inbox.length > maxBufferedFrames) {
+              _inbox.removeRange(0, _inbox.length - maxBufferedFrames);
+            }
             break;
           default:
             break;
@@ -572,6 +645,8 @@ class VoiceRelayClient {
     final wasConnected = _connected;
     _connected = false;
     _socketClosed = true;
+    _requestIdsSupported = false;
+    pairedDeviceId = '';
     _lastPongAt = null;
     _pingTimer?.cancel();
     _pingTimer = null;

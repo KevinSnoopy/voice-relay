@@ -26,6 +26,10 @@ public struct HelloAckMessage: Codable, Equatable {
     public var model: String
     /// "sig" when the Mac accepts v2 device-signature AUTH.
     public var auth: String? = nil
+    /// True when RESULT/CMD_ACK echo requestId/counter for concurrent waits.
+    public var requestIds: Bool? = nil
+    /// Dedicated screen-control channel, independent of TLS/legacy port.
+    public var screenPort: Int? = nil
 }
 
 public struct PairMessage: Codable, Equatable {
@@ -101,12 +105,15 @@ public struct StreamStopMessage: Codable, Equatable {
     public var lang: String?
     /// false = do not inject; send the text back so the phone can confirm/edit first.
     public var inject: Bool?
+    /// Client-generated recognition id echoed in RESULT. Optional for legacy peers.
+    public var requestId: Int?
 
-    public init(n: Int, mode: String? = nil, lang: String? = nil, inject: Bool? = nil) {
+    public init(n: Int, mode: String? = nil, lang: String? = nil, inject: Bool? = nil, requestId: Int? = nil) {
         self.n = n
         self.mode = mode
         self.lang = lang
         self.inject = inject
+        self.requestId = requestId
     }
 }
 
@@ -123,6 +130,8 @@ public struct ResultMessage: Codable, Equatable {
     public var raw: String?
     /// Applied text mode.
     public var mode: String?
+    /// Matches STREAM_STOP.requestId when the client supplied one.
+    public var requestId: Int?
 }
 
 public struct LevelMessage: Codable, Equatable {
@@ -141,6 +150,8 @@ public struct CommandAckMessage: Codable, Equatable {
     public var ok: Bool
     public var code: String?
     public var detail: String?
+    /// Echoes the uint32 counter from CMD. Optional for legacy Macs.
+    public var counter: Int?
 }
 
 public struct StateMessage: Codable, Equatable {

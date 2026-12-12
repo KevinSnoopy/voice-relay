@@ -15,7 +15,9 @@ class ScreenPreviewCard extends StatefulWidget {
     super.key,
     required this.host,
     required this.port,
+    required this.screenPort,
     required this.code,
+    this.deviceId,
     required this.macName,
     required this.enabled,
     this.mid,
@@ -23,7 +25,9 @@ class ScreenPreviewCard extends StatefulWidget {
 
   final String host;
   final int port;
+  final int screenPort;
   final String code;
+  final String? deviceId;
   final String macName;
   final bool enabled;
   final String? mid;
@@ -32,8 +36,7 @@ class ScreenPreviewCard extends StatefulWidget {
   State<ScreenPreviewCard> createState() => _ScreenPreviewCardState();
 }
 
-class _ScreenPreviewCardState extends State<ScreenPreviewCard>
-    with AutomaticKeepAliveClientMixin<ScreenPreviewCard>, WidgetsBindingObserver {
+class _ScreenPreviewCardState extends State<ScreenPreviewCard> with AutomaticKeepAliveClientMixin<ScreenPreviewCard>, WidgetsBindingObserver {
   ScreenClient? _client;
   RTCVideoRenderer? _renderer;
   final TransformationController _zoom = TransformationController();
@@ -59,10 +62,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
     // iOS/Android suspend sockets in the background; re-establish the screen
     // session so the preview does not come back black.
     final client = _client;
-    final needsRecovery = client == null ||
-        !client.connected ||
-        client.error != null ||
-        client.state?.state == 'stopped';
+    final needsRecovery = client == null || !client.connected || client.error != null || client.state?.state == 'stopped';
     if (needsRecovery) {
       unawaited(_restart());
     }
@@ -94,10 +94,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
   @override
   void didUpdateWidget(covariant ScreenPreviewCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_active &&
-        (oldWidget.host != widget.host ||
-            oldWidget.port != widget.port ||
-            oldWidget.code != widget.code)) {
+    if (_active && (oldWidget.host != widget.host || oldWidget.port != widget.port || oldWidget.code != widget.code)) {
       unawaited(_stop());
     }
   }
@@ -142,9 +139,10 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
       await renderer.initialize();
       final client = ScreenClient(
         host: widget.host,
-        port: widget.port + 1,
+        port: widget.screenPort,
         code: widget.code,
         mid: widget.mid,
+        deviceId: widget.deviceId,
       );
       client.addListener(_onClient);
       if (!mounted) {
@@ -309,9 +307,7 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
     final follow = state?.follow ?? true;
     final paused = state?.paused ?? false;
     final control = state?.control ?? false;
-    final title = state?.title?.isNotEmpty == true
-        ? state!.title!
-        : (state?.app?.isNotEmpty == true ? state!.app! : widget.macName);
+    final title = state?.title?.isNotEmpty == true ? state!.title! : (state?.app?.isNotEmpty == true ? state!.app! : widget.macName);
 
     if (!_active) {
       return _CompactIdleCard(
@@ -345,7 +341,9 @@ class _ScreenPreviewCardState extends State<ScreenPreviewCard>
                       final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.2;
                       _zoom.value = zoomed
                           ? Matrix4.identity()
-                          : (Matrix4.identity()..setEntry(0, 0, 3.0)..setEntry(1, 1, 3.0));
+                          : (Matrix4.identity()
+                            ..setEntry(0, 0, 3.0)
+                            ..setEntry(1, 1, 3.0));
                     },
                     child: InteractiveViewer(
                       transformationController: _zoom,

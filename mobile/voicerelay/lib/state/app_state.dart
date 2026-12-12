@@ -104,6 +104,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     return null;
   }
+
   String partialText = '';
   List<String> quickPhrases = <String>['收到，我看一下。', '好的，马上处理。', '我在开会，稍后回复。'];
 
@@ -114,6 +115,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool _stopRequested = false;
 
   bool get connected => client.isConnected;
+  String? get screenDeviceId => client.pairedDeviceId.isEmpty ? null : client.pairedDeviceId;
+  int get screenPort => client.screenPort > 0 ? client.screenPort : port + VoiceRelayClient.legacyScreenPortOffset;
 
   AppState() {
     WidgetsBinding.instance.addObserver(this);
@@ -223,9 +226,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await LegacyCodeStore.saveDeviceCodes(stored);
       await prefs.setString('savedDevices', SavedDevice.encodeList(savedDevices));
     }
-    savedDevices = savedDevices
-        .map((device) => device.isV2 ? device : device.copyWith(code: stored[device.id] ?? ''))
-        .toList();
+    savedDevices = savedDevices.map((device) => device.isV2 ? device : device.copyWith(code: stored[device.id] ?? '')).toList();
   }
 
   @override
@@ -612,9 +613,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final first = addresses.first;
     if (fresh(first) && await probe(first)) return first;
 
-    final v6 = addresses.where((a) => fresh(a) && a.isIPv6 && !a.isLinkLocal).toList();
-    final v4 = addresses.where((a) => fresh(a) && !a.isIPv6).toList();
-    final link = addresses.where((a) => fresh(a) && a.isLinkLocal).toList();
+    final groups = groupAddressProbes(addresses);
+    final v6 = groups.ipv6.where(fresh).toList();
+    final v4 = groups.ipv4.where(fresh).toList();
+    final link = groups.linkLocal.where(fresh).toList();
     final completer = Completer<SavedAddress?>();
     final timer = Timer(remaining(), () {
       if (!completer.isCompleted) completer.complete(null);
@@ -757,7 +759,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> startRecording() async {
-    if (!connected || _recordingStarting || phase == Phase.listening || phase == Phase.recognizing || phase == Phase.review) return;
+    if (!connected || _recordingStarting || phase == Phase.listening || phase == Phase.recognizing || phase == Phase.review) {
+      return;
+    }
     _recordingStarting = true;
     _stopRequested = false;
     _cancelBySwipe = false;

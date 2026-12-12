@@ -110,8 +110,7 @@ class DevicesTab extends StatelessWidget {
           if (state.savedDevices.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('还没有保存的设备，连接一次后会自动记住。',
-                  style: TextStyle(fontSize: 11, color: vrMutedOf(context))),
+              child: Text('还没有保存的设备，连接一次后会自动记住。', style: TextStyle(fontSize: 11, color: vrMutedOf(context))),
             )
           else
             Card(
@@ -125,9 +124,7 @@ class DevicesTab extends StatelessWidget {
                         height: 24,
                         child: Center(
                           child: VrStatusDot(
-                            active: connected &&
-                                state.host == device.host &&
-                                state.port == device.port,
+                            active: connected && state.host == device.host && state.port == device.port,
                           ),
                         ),
                       ),
@@ -604,9 +601,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             const SizedBox(height: 16),
             FilledButton(
               onPressed: busy ? null : _connect,
-              child: busy
-                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Text('连接'),
+              child: busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('连接'),
             ),
             const SizedBox(height: 10),
             if (widget.state.error != null)
@@ -670,7 +665,6 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             _StatusBar(
               state: state,
-
             ),
             Expanded(
               child: ListView(
@@ -680,7 +674,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     ScreenPreviewCard(
                       host: state.host,
                       port: state.port,
+                      screenPort: state.screenPort,
                       code: state.code,
+                      deviceId: state.screenDeviceId,
                       macName: state.macName,
                       enabled: state.transportLabel != '蓝牙',
                       mid: state.deviceMid,
@@ -738,7 +734,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: vrSuccess.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child:                         Row(
+                      child: Row(
                         children: [
                           const Icon(Icons.check_circle_rounded, color: vrSuccess, size: 18),
                           const SizedBox(width: 8),
@@ -864,9 +860,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             VrRecordButton(
               listening: state.phase == Phase.listening,
-              enabled: state.connected &&
-                  state.phase != Phase.recognizing &&
-                  state.phase != Phase.review,
+              enabled: state.connected && state.phase != Phase.recognizing && state.phase != Phase.review,
               level: state.level,
               onDown: _handleDown,
               onMove: _handleMove,
@@ -939,16 +933,16 @@ class _HomeScreenState extends State<HomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('输入模式与短语', style: TextStyle(
-                fontSize: VRTokens.fontTitle,
-                fontWeight: FontWeight.w600,
-                color: vrInkOf(sheetContext),
-              )),
+              Text('输入模式与短语',
+                  style: TextStyle(
+                    fontSize: VRTokens.fontTitle,
+                    fontWeight: FontWeight.w600,
+                    color: vrInkOf(sheetContext),
+                  )),
               const SizedBox(height: 12),
               VrModeSelector(
                 options: [
-                  for (final option in textModeOptions)
-                    VrModeOption(id: option.id, label: option.label, hint: option.hint),
+                  for (final option in textModeOptions) VrModeOption(id: option.id, label: option.label, hint: option.hint),
                 ],
                 selectedId: state.textMode,
                 onSelect: state.setTextMode,
@@ -1032,10 +1026,7 @@ class _StatusBar extends StatelessWidget {
     final (label, color) = switch (state.phase) {
       Phase.connected => ('已连接', vrSuccess),
       Phase.listening => ('正在收音', vrRecording),
-      Phase.recognizing => (
-          state.textMode == 'raw' || state.textMode == 'punctuation' ? '正在识别' : 'AI 处理中',
-          vrPrimary
-        ),
+      Phase.recognizing => (state.textMode == 'raw' || state.textMode == 'punctuation' ? '正在识别' : 'AI 处理中', vrPrimary),
       Phase.review => ('待确认', vrPrimary),
       Phase.delivered => ('已上屏', vrSuccess),
       Phase.submitted => ('已发送到输入法', vrPrimary),
@@ -1106,13 +1097,9 @@ class _MacControlCardState extends State<_MacControlCard> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final enabled = state.connected &&
-        !state.controlBusy &&
-        state.phase != Phase.listening &&
-        state.phase != Phase.recognizing;
+    final enabled = state.connected && !state.controlBusy && state.phase != Phase.listening && state.phase != Phase.recognizing;
 
-    Widget action(String label, String shortcut, IconData icon, int subtype,
-        {Map<String, dynamic> args = const {}}) {
+    Widget action(String label, String shortcut, IconData icon, int subtype, {Map<String, dynamic> args = const {}}) {
       return Expanded(
         child: _QuickAction(
           label: label,
@@ -1375,8 +1362,7 @@ class _PermissionCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Text(title,
-                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: vrInkOf(context))),
+                    Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: vrInkOf(context))),
                     if (required) ...[
                       const SizedBox(width: 6),
                       const _Pill(text: '必需', color: vrRecording),
@@ -1386,8 +1372,7 @@ class _PermissionCard extends StatelessWidget {
                 const SizedBox(height: 3),
                 Text(description, style: TextStyle(fontSize: 11, color: vrMutedOf(context))),
                 const SizedBox(height: 4),
-                Text(why,
-                    style: TextStyle(fontSize: 10, color: vrMutedOf(context), height: 1.45)),
+                Text(why, style: TextStyle(fontSize: 10, color: vrMutedOf(context), height: 1.45)),
               ],
             ),
           ),
@@ -1548,16 +1533,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Card(
               child: ListTile(
                 title: Text(state.client.backend == 'B' ? '输入法通道' : 'Mac 端识别'),
-                subtitle: Text(state.client.backend == 'B'
-                    ? '音频写入虚拟声卡，上屏结果需自行确认'
-                    : '音频不出局域网，在 Mac 上识别'),
+                subtitle: Text(state.client.backend == 'B' ? '音频写入虚拟声卡，上屏结果需自行确认' : '音频不出局域网，在 Mac 上识别'),
                 trailing: Text(
                   recognitionStatus,
                   style: TextStyle(
                     fontSize: 11,
-                    color: recognitionStatus == '模型未就绪' || recognitionStatus == '未连接'
-                        ? vrMuted
-                        : vrPrimary,
+                    color: recognitionStatus == '模型未就绪' || recognitionStatus == '未连接' ? vrMuted : vrPrimary,
                   ),
                 ),
               ),
@@ -1571,8 +1552,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   SwitchListTile(
                     dense: true,
                     title: const Text('实时识别预览', style: TextStyle(fontSize: 13)),
-                    subtitle: const Text('录音时显示临时识别结果；松手后仍以最终识别为准',
-                        style: TextStyle(fontSize: 11)),
+                    subtitle: const Text('录音时显示临时识别结果；松手后仍以最终识别为准', style: TextStyle(fontSize: 11)),
                     value: state.livePreview,
                     onChanged: (value) => state.setLivePreview(value),
                   ),
@@ -1653,8 +1633,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text('AI 模式需要在 Mac 端设置里配置服务地址与 API Key；没有配置时直接输入原文。',
-                style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
+            Text('AI 模式需要在 Mac 端设置里配置服务地址与 API Key；没有配置时直接输入原文。', style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
             const SizedBox(height: 18),
             const VrSectionTitle('隐私'),
             const SizedBox(height: 8),
@@ -1696,8 +1675,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text('AI 文本处理与屏幕共享的开关都在 Mac 端；手机音频只在局域网内传输，不上传云端。',
-                style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
+            Text('AI 文本处理与屏幕共享的开关都在 Mac 端；手机音频只在局域网内传输，不上传云端。', style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
             const SizedBox(height: 18),
             const VrSectionTitle('剪贴板'),
             const SizedBox(height: 8),

@@ -230,10 +230,11 @@ public final class RelayServer {
     public func start() throws {
         guard !started else { return }
         var startedAny = false
+        let config = snapshotSettings()
 
         if let tlsIdentity {
-            guard let port = NWEndpoint.Port(rawValue: UInt16(settings.port)) else {
-                throw RelayServerError.invalidPort(settings.port)
+            guard let port = NWEndpoint.Port(rawValue: UInt16(config.port)) else {
+                throw RelayServerError.invalidPort(config.port)
             }
             let listener = try NWListener(using: tlsIdentity.makeParameters(), on: port)
             listener.service = NWListener.Service(
@@ -242,10 +243,10 @@ public final class RelayServer {
                 txtRecord: Self.txtRecord(
                     version: 2,
                     mid: pairing.mid,
-                    port: settings.port,
+                    port: config.port,
                     name: Host.current().localizedName ?? "Mac",
                     fingerprint: tlsIdentity.fingerprint,
-                    legacyPort: settings.legacyPort
+                    legacyPort: config.legacyPort
                 )
             )
             configure(listener: listener, secure: true)
@@ -256,8 +257,8 @@ public final class RelayServer {
 
         // v1 phones keep working on the LAN through a plaintext listener that
         // never accepts a public source. The TLS port stays the only public one.
-        if legacyListenerEnabled, settings.legacyPort != settings.port,
-           let legacyPort = NWEndpoint.Port(rawValue: UInt16(settings.legacyPort)) {
+        if legacyListenerEnabled, config.legacyPort != config.port,
+           let legacyPort = NWEndpoint.Port(rawValue: UInt16(config.legacyPort)) {
             do {
                 let parameters = NWParameters.tcp
                 parameters.allowLocalEndpointReuse = true
@@ -271,10 +272,10 @@ public final class RelayServer {
                     txtRecord: Self.txtRecord(
                         version: 1,
                         mid: pairing.mid,
-                        port: settings.legacyPort,
+                        port: config.legacyPort,
                         name: Host.current().localizedName ?? "Mac",
                         fingerprint: "",
-                        legacyPort: settings.legacyPort
+                        legacyPort: config.legacyPort
                     )
                 )
                 configure(listener: listener, secure: false)
@@ -282,7 +283,7 @@ public final class RelayServer {
                 listener.start(queue: queue)
                 startedAny = true
             } catch {
-                log.event("legacy_listener_failed", ["port": settings.legacyPort, "error": String(describing: error)])
+                log.event("legacy_listener_failed", ["port": config.legacyPort, "error": String(describing: error)])
             }
         }
 
@@ -300,7 +301,7 @@ public final class RelayServer {
         }
         timer.resume()
         stateTimer = timer
-        snapshot.port = settings.port
+        snapshot.port = config.port
         publish()
     }
 
@@ -358,10 +359,14 @@ public final class RelayServer {
         let config = snapshotSettings()
         let secret = pairing.ensurePendingSecret()
         let addrs = Self.localAddresses()
-        let ipv4 = addrs.first(where: { $0.family == .ipv4 })?.ip ?? "127.0.0.1"
+        let lanIPv4 = addrs.first(where: { $0.family == .ipv4 && $0.scope != .loopback && $0.scope != .linkLocal })?.ip
+        let routableIPv6 = addrs.first(where: { $0.family == .ipv6 && $0.scope != .linkLocal && $0.scope != .loopback })?.ip
+        // Keep the QR small enough to scan: the previous payload inlined every
+        // interface address (883 chars / QR v19 at 230 pt). A single LAN IPv4
+        // is enough; manual entry covers IPv6-only or remote cases.
         let payload: [String: Any] = [
             "v": 2,
-            "ip": ipv4,
+            "ip": lanIPv4 ?? routableIPv6 ?? "127.0.0.1",
             // Legacy v1 phones read `ip`/`port`/`tok` and connect in plaintext
             // to the LAN-only listener; v2 phones use tlsPort + pinned `fp`.
             "port": config.legacyPort,
@@ -372,11 +377,6 @@ public final class RelayServer {
             "tlsPort": config.port,
             "fp": tlsIdentity?.fingerprint ?? "",
             "secret": secret.secret,
-            "addrs": addrs.map { address -> [String: Any] in
-                var entry = address.jsonObject
-                entry["port"] = config.port
-                return entry
-            },
         ]
         let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data()
         return data.base64EncodedString()
@@ -397,9 +397,10 @@ public final class RelayServer {
             ?? Self.remoteHost(connection.currentPath?.remoteEndpoint)
             ?? "unknown"
         let isPrivate = sourceClassifier?(source) ?? AddressClassifier.isPrivate(source)
+        let remoteAccessEnabled = snapshotSettings().remoteAccessEnabled
 
-        guard isPrivate || (secure && settings.remoteAccessEnabled) else {
-            log.event("client_rejected_public", ["source": source, "secure": secure, "remote": settings.remoteAccessEnabled])
+        guard isPrivate || (secure && remoteAccessEnabled) else {
+            log.event("client_rejected_public", ["source": source, "secure": secure, "remote": remoteAccessEnabled])
             connection.cancel()
             return
         }
@@ -562,7 +563,9 @@ public final class RelayServer {
             perms: Permissions.summary,
             challenge: client.challenge.base64EncodedString(),
             model: asr.state == .ready ? "已加载" : "未加载",
-            auth: hello.v >= 2 ? "sig" : nil
+            auth: hello.v >= 2 ? "sig" : nil,
+            requestIds: true,
+            screenPort: Int(snapshotSettings().port) + RelayProtocol.screenPortOffset
         )
         sendJSON(ack, type: .helloAck, to: client)
         log.event("hello", ["client": hello.client, "name": hello.name, "v": hello.v, "source": client.source])
@@ -822,8 +825,9 @@ public final class RelayServer {
         let samples = stream.samples
         // Tag this utterance so a cancel that arrives while recognition is
         // running can still suppress the injection (v1.1).
-        let utteranceId = client.beginUtterance()
         let stopMessage = (try? JSONMessage.decode(StreamStopMessage.self, from: frame.payload))
+        let requestId = stopMessage?.requestId
+        let utteranceId = client.beginUtterance(requestId: requestId)
         let started = Date()
         log.event("stream_stop", [
             "packets": stream.packetCount,
@@ -844,7 +848,8 @@ public final class RelayServer {
                 totalMs: total,
                 asrMs: 0,
                 injectMs: 0,
-                path: "ime"
+                path: "ime",
+                requestId: requestId
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -866,12 +871,12 @@ public final class RelayServer {
         }
 
         guard !samples.isEmpty else {
-            sendResult(client, text: "", ok: false, reason: "empty_audio", totalMs: 0, asrMs: 0, injectMs: 0, path: nil)
+            sendResult(client, text: "", ok: false, reason: "empty_audio", totalMs: 0, asrMs: 0, injectMs: 0, path: nil, requestId: requestId)
             return
         }
         guard asr.state == .ready else {
             sendError(client, code: ErrorCode.asrNotReady, message: "识别引擎未就绪")
-            sendResult(client, text: "", ok: false, reason: "asr_not_ready", totalMs: 0, asrMs: 0, injectMs: 0, path: nil)
+            sendResult(client, text: "", ok: false, reason: "asr_not_ready", totalMs: 0, asrMs: 0, injectMs: 0, path: nil, requestId: requestId)
             return
         }
 
@@ -901,7 +906,7 @@ public final class RelayServer {
                     return
                 }
                 if mode == .command {
-                    self.handleVoiceCommand(recognition.text, asrMs: recognition.asrMs, started: started, client: client)
+                    self.handleVoiceCommand(recognition.text, asrMs: recognition.asrMs, started: started, client: client, requestId: requestId)
                     return
                 }
                 let processed = TextPipeline.process(
@@ -933,17 +938,18 @@ public final class RelayServer {
                     started: started,
                     client: client,
                     inject: shouldInject,
-                    utteranceId: utteranceId
+                    utteranceId: utteranceId,
+                    requestId: requestId
                 )
             } catch {
                 self.log.event("asr_error", ["error": String(describing: error)])
                 self.sendError(client, code: ErrorCode.asrNotReady, message: "识别失败")
-                self.sendResult(client, text: "", ok: false, reason: "asr_failed", totalMs: 0, asrMs: 0, injectMs: 0, path: nil)
+                self.sendResult(client, text: "", ok: false, reason: "asr_failed", totalMs: 0, asrMs: 0, injectMs: 0, path: nil, requestId: requestId)
             }
         }
     }
 
-    private func handleVoiceCommand(_ raw: String, asrMs: Int, started: Date, client: Client) {
+    private func handleVoiceCommand(_ raw: String, asrMs: Int, started: Date, client: Client, requestId: Int?) {
         guard let command = VoiceCommandMatcher.match(raw) else {
             let total = elapsedMs(since: started)
             log.event("voice_command_unmatched", ["text_len": raw.count])
@@ -957,7 +963,8 @@ public final class RelayServer {
                 injectMs: 0,
                 path: "command",
                 raw: raw,
-                mode: TextMode.command.rawValue
+                mode: TextMode.command.rawValue,
+                requestId: requestId
             )
             return
         }
@@ -989,7 +996,8 @@ public final class RelayServer {
             injectMs: 0,
             path: "command",
             raw: raw,
-            mode: TextMode.command.rawValue
+            mode: TextMode.command.rawValue,
+            requestId: requestId
         )
         if result.ok {
             DispatchQueue.main.async { [weak self] in
@@ -999,9 +1007,9 @@ public final class RelayServer {
         }
     }
 
-    private func deliver(text: String, raw: String?, mode: TextMode, asrMs: Int, started: Date, client: Client, inject: Bool, utteranceId: Int = 0) {
+    private func deliver(text: String, raw: String?, mode: TextMode, asrMs: Int, started: Date, client: Client, inject: Bool, utteranceId: Int = 0, requestId: Int? = nil) {
         guard !text.isEmpty else {
-            sendResult(client, text: "", ok: false, reason: "empty_text", totalMs: elapsedMs(since: started), asrMs: asrMs, injectMs: 0, path: nil)
+            sendResult(client, text: "", ok: false, reason: "empty_text", totalMs: elapsedMs(since: started), asrMs: asrMs, injectMs: 0, path: nil, requestId: requestId)
             return
         }
         if !inject {
@@ -1019,7 +1027,8 @@ public final class RelayServer {
                 injectMs: 0,
                 path: "confirm",
                 raw: raw == text ? nil : raw,
-                mode: mode == .raw ? nil : mode.rawValue
+                mode: mode == .raw ? nil : mode.rawValue,
+                requestId: requestId
             )
             return
         }
@@ -1059,7 +1068,8 @@ public final class RelayServer {
                     injectMs: injectMs,
                     path: outcome.path.rawValue,
                     raw: raw == text ? nil : raw,
-                    mode: mode == .raw ? nil : mode.rawValue
+                    mode: mode == .raw ? nil : mode.rawValue,
+                    requestId: requestId
                 )
                 self.log.event("inject_done", [
                     "ok": outcome.ok,
@@ -1105,7 +1115,7 @@ public final class RelayServer {
         }
         client.lastCommandCounter = counter
         guard let subtype = CommandSubtype(rawValue: subRaw) else {
-            sendAck(client, sub: subRaw, result: CommandResult(ok: false, code: "unknown"))
+            sendAck(client, sub: subRaw, counter: counter, result: CommandResult(ok: false, code: "unknown"))
             return
         }
         let argsData = payload.subdata(in: (payload.startIndex + 5)..<payload.endIndex)
@@ -1164,7 +1174,7 @@ public final class RelayServer {
             releaseStream(of: client)
             // Cancel the utterance even when the stream already stopped and
             // recognition is still running (v1.1).
-            if client.cancelActiveUtterance() != nil {
+            if let cancelled = client.cancelActiveUtterance() {
                 // Tell the phone the recognition was dropped so it can leave
                 // the waiting state immediately instead of timing out.
                 sendResult(
@@ -1175,7 +1185,8 @@ public final class RelayServer {
                     totalMs: 0,
                     asrMs: 0,
                     injectMs: 0,
-                    path: nil
+                    path: nil,
+                    requestId: cancelled.requestId
                 )
             }
             result = CommandResult(ok: true, code: "ok")
@@ -1244,7 +1255,7 @@ public final class RelayServer {
                 self.delegate?.relayServer(self, didControlFeedback: result)
             }
         }
-        sendAck(client, sub: subRaw, result: result)
+        sendAck(client, sub: subRaw, counter: counter, result: result)
     }
 
     // MARK: - Sending
@@ -1301,9 +1312,9 @@ public final class RelayServer {
         }
     }
 
-    private func sendAck(_ client: Client, sub: UInt8, result: CommandResult) {
+    private func sendAck(_ client: Client, sub: UInt8, counter: UInt32, result: CommandResult) {
         sendJSON(
-            CommandAckMessage(sub: Int(sub), ok: result.ok, code: result.code, detail: result.detail),
+            CommandAckMessage(sub: Int(sub), ok: result.ok, code: result.code, detail: result.detail, counter: Int(counter)),
             type: .commandAck,
             to: client
         )
@@ -1319,7 +1330,8 @@ public final class RelayServer {
         injectMs: Int,
         path: String?,
         raw: String? = nil,
-        mode: String? = nil
+        mode: String? = nil,
+        requestId: Int?
     ) {
         let result = ResultMessage(
             ok: ok,
@@ -1331,7 +1343,8 @@ public final class RelayServer {
             asrMs: asrMs,
             injectMs: injectMs,
             raw: raw,
-            mode: mode
+            mode: mode,
+            requestId: requestId
         )
         sendJSON(result, type: .result, to: client)
     }
@@ -1436,30 +1449,38 @@ private final class Client {
         return value
     }
 
-    func beginUtterance() -> Int {
+    private var activeRequestId: Int?
+
+    func beginUtterance(requestId: Int?) -> Int {
         stateLock.lock()
         defer { stateLock.unlock() }
         nextUtteranceId += 1
         activeUtteranceId = nextUtteranceId
+        activeRequestId = requestId
         return activeUtteranceId
     }
 
     func finishUtterance(_ id: Int) {
         stateLock.lock()
-        if activeUtteranceId == id { activeUtteranceId = 0 }
+        if activeUtteranceId == id {
+            activeUtteranceId = 0
+            activeRequestId = nil
+        }
         stateLock.unlock()
     }
 
     /// Marks the running utterance as cancelled and returns its id, or nil when
     /// nothing is running.
-    func cancelActiveUtterance() -> Int? {
+    func cancelActiveUtterance() -> (id: Int, requestId: Int?)? {
         stateLock.lock()
         defer { stateLock.unlock() }
         let id = activeUtteranceId
         guard id != 0 else { return nil }
         cancelledUtterances.insert(id)
         activeUtteranceId = 0
-        return id
+        let requestId = activeRequestId
+        activeRequestId = nil
+        return (id, requestId)
     }
 
     func isCancelled(_ id: Int) -> Bool {

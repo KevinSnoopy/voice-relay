@@ -5,7 +5,17 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../state/device_identity.dart';
 import '../protocol/wire.dart' show hkdfSha256, hmacSha256;
+
+typedef ScreenIdentityLoader = Future<ScreenDeviceIdentity> Function();
+
+class ScreenDeviceIdentity {
+  const ScreenDeviceIdentity({required this.deviceId, required this.sign});
+
+  final String deviceId;
+  final Future<Uint8List> Function(String mid, List<int> challenge) sign;
+}
 
 class ScreenWindow {
   ScreenWindow({
@@ -60,6 +70,7 @@ class ScreenState {
   final String? app;
   final String? error;
   final String? reason;
+
   /// True when the Mac's "allow phone to control mouse" setting is on.
   final bool control;
 
@@ -85,12 +96,27 @@ class ScreenClient extends ChangeNotifier {
     required this.port,
     required this.code,
     this.mid,
-  });
+    this.deviceId,
+    ScreenIdentityLoader? identityLoader,
+  }) : _identityLoader = identityLoader ?? _loadDeviceIdentity;
 
   final String host;
   final int port;
   final String code;
   final String? mid;
+
+  /// Set only for a connection authenticated with the v2 device signature.
+  /// A stale legacy pairing code elsewhere in app state must not select v2.
+  final String? deviceId;
+  final ScreenIdentityLoader _identityLoader;
+
+  static Future<ScreenDeviceIdentity> _loadDeviceIdentity() async {
+    final identity = await DeviceIdentity.loadOrCreate();
+    return ScreenDeviceIdentity(
+      deviceId: identity.deviceId,
+      sign: (mid, challenge) => identity.signAuth(mid: mid, challenge: challenge),
+    );
+  }
 
   final List<ScreenWindow> windows = <ScreenWindow>[];
   final Map<int, Uint8List> thumbnails = <int, Uint8List>{};
@@ -117,13 +143,13 @@ class ScreenClient extends ChangeNotifier {
     socket.setOption(SocketOption.tcpNoDelay, true);
     _socket = socket;
     _subscription = socket.cast<List<int>>().transform(utf8.decoder).listen(
-      _onText,
-      onError: (Object value) => _fail('屏幕通道连接出错：$value'),
-      onDone: () {
-        if (!_disposed) _fail('屏幕通道已断开');
-      },
-      cancelOnError: true,
-    );
+          _onText,
+          onError: (Object value) => _fail('屏幕通道连接出错：$value'),
+          onDone: () {
+            if (!_disposed) _fail('屏幕通道已断开');
+          },
+          cancelOnError: true,
+        );
 
     // Reuse the paired device mid: the Mac authenticates the screen channel
     // against the long-term key stored for that mid, not the rotated code.
@@ -136,14 +162,28 @@ class ScreenClient extends ChangeNotifier {
     });
     final challenge = await _waitFor('challenge', const Duration(seconds: 8));
     final macMid = challenge['mid'] as String? ?? '';
-    final key = hkdfSha256(
-      ikm: utf8.encode(code),
-      salt: utf8.encode(macMid),
-      info: utf8.encode('VoiceRelay-Pairing-v1'),
-    );
     final challengeBytes = base64Decode(challenge['challenge'] as String? ?? '');
-    final mac = hmacSha256(key, challengeBytes);
-    _send(<String, dynamic>{'op': 'auth', 'mac': base64Encode(mac)});
+    final pairedDeviceId = deviceId;
+    if (pairedDeviceId != null && pairedDeviceId.isNotEmpty) {
+      final identity = await _identityLoader();
+      if (identity.deviceId != pairedDeviceId) {
+        throw StateError('本机设备身份与当前连接不一致，请重新配对');
+      }
+      final signature = await identity.sign(macMid, challengeBytes);
+      _send(<String, dynamic>{
+        'op': 'auth',
+        'device_id': pairedDeviceId,
+        'sig': base64Encode(signature),
+      });
+    } else {
+      final key = hkdfSha256(
+        ikm: utf8.encode(code),
+        salt: utf8.encode(macMid),
+        info: utf8.encode('VoiceRelay-Pairing-v1'),
+      );
+      final mac = hmacSha256(key, challengeBytes);
+      _send(<String, dynamic>{'op': 'auth', 'mac': base64Encode(mac)});
+    }
     await _waitFor('auth_ok', const Duration(seconds: 8));
     authenticated = true;
     connected = true;
@@ -279,7 +319,11 @@ class ScreenClient extends ChangeNotifier {
       return;
     }
     if (op == 'challenge' || op == 'auth_ok' || op == 'offer') {
-      _inbox.putIfAbsent(op, () => <Map<String, dynamic>>[]).add(json);
+      final queued = _inbox.putIfAbsent(op, () => <Map<String, dynamic>>[]);
+      queued.add(json);
+      // Only handshake/offer frames are buffered. A late duplicate must not
+      // grow without bound if the corresponding wait was cancelled.
+      if (queued.length > 4) queued.removeRange(0, queued.length - 4);
       return;
     }
     switch (op) {

@@ -271,13 +271,14 @@ struct LevelBars: View {
 struct PairingSheet: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) private var dismiss
+    @State private var qr: NSImage?
 
     var body: some View {
         VStack(spacing: 12) {
             Text("扫码配对")
                 .font(.system(size: 15, weight: .semibold))
-            if let image = state.qrImage() {
-                Image(nsImage: image)
+            if let qr {
+                Image(nsImage: qr)
                     .interpolation(.none)
                     .resizable()
                     .frame(width: 230, height: 230)
@@ -312,7 +313,10 @@ struct PairingSheet: View {
         }
         .padding(24)
         .frame(width: 360)
-        .onAppear { state.beginPairing() }
+        .task {
+            state.beginPairing()
+            qr = state.qrImage()
+        }
     }
 }
 
@@ -1260,6 +1264,7 @@ struct OnboardingView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var step = 0
+    @State private var qr: NSImage?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1274,8 +1279,8 @@ struct OnboardingView: View {
                 case 0:
                     VStack(spacing: 12) {
                         Text("在手机装好 App，扫这个码")
-                        if let image = state.qrImage(scale: 6) {
-                            Image(nsImage: image).interpolation(.none).frame(width: 200, height: 200)
+                        if let qr {
+                            Image(nsImage: qr).interpolation(.none).frame(width: 200, height: 200)
                         }
                         Text(state.pairingHosts.first ?? "\(state.pairingHost):\(state.settings.port)")
                             .font(.system(size: 12, design: .monospaced))
@@ -1337,7 +1342,10 @@ struct OnboardingView: View {
         }
         .padding(24)
         .frame(width: 560, height: 400)
-        .onAppear { state.beginPairing() }
+        .task {
+            state.beginPairing()
+            qr = state.qrImage(scale: 6)
+        }
     }
 
     private func close() {

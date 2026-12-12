@@ -108,6 +108,26 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(decoded, result)
     }
 
+    func testRequestCorrelationFieldsAreOptionalAndRoundTrip() throws {
+        let legacyStop = try JSONMessage.decode(StreamStopMessage.self, from: Data("{\"n\":2}".utf8))
+        XCTAssertNil(legacyStop.requestId)
+
+        let stop = StreamStopMessage(n: 2, requestId: 41)
+        let stopData = try JSONMessage.encode(stop)
+        XCTAssertEqual(try JSONMessage.decode(StreamStopMessage.self, from: stopData).requestId, 41)
+
+        let result = ResultMessage(ok: true, text: "好", ms: 1, len: 1, reason: nil, path: "ax", requestId: 41)
+        let resultData = try JSONMessage.encode(result)
+        XCTAssertEqual(try JSONMessage.decode(ResultMessage.self, from: resultData).requestId, 41)
+
+        let ack = CommandAckMessage(sub: Int(CommandSubtype.cancel.rawValue), ok: true, counter: 7)
+        let ackData = try JSONMessage.encode(ack)
+        XCTAssertEqual(try JSONMessage.decode(CommandAckMessage.self, from: ackData).counter, 7)
+
+        let hello = try JSONMessage.decode(HelloAckMessage.self, from: Data("{\"v\":2,\"name\":\"Mac\",\"mid\":\"m\",\"backend\":\"A\",\"perms\":{},\"challenge\":\"AA==\",\"model\":\"\"}".utf8))
+        XCTAssertNil(hello.requestIds)
+    }
+
     func testIMEResultIsNotConfirmedDelivery() throws {
         let result = ResultMessage(
             ok: false,

@@ -62,6 +62,20 @@ void main() {
     expect(address.isIPv6, isTrue);
   });
 
+  test('address probe groups keep IPv4 and link-local candidates', () {
+    const addresses = <SavedAddress>[
+      SavedAddress(host: '2408:8207::1', port: 8787, family: 'ipv6'),
+      SavedAddress(host: 'fe80::1', port: 8787, family: 'ipv6', scope: 'linkLocal'),
+      SavedAddress(host: '192.168.2.18', port: 8787),
+    ];
+
+    final groups = groupAddressProbes(addresses);
+
+    expect(groups.ipv6.map((a) => a.host), ['2408:8207::1']);
+    expect(groups.ipv4.map((a) => a.host), ['192.168.2.18']);
+    expect(groups.linkLocal.map((a) => a.host), ['fe80::1']);
+  });
+
   test('invalid payload yields an empty list', () {
     expect(SavedDevice.decodeList(null), isEmpty);
     expect(SavedDevice.decodeList('not json'), isEmpty);

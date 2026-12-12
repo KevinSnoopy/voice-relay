@@ -1,5 +1,10 @@
 import Foundation
 
+public enum RelayProtocol {
+    /// Legacy/default screen-control port offset from the voice control port.
+    public static let screenPortOffset = 1
+}
+
 public enum MessageType: UInt8, Sendable, CaseIterable {
     case hello = 0x1
     case helloAck = 0x2

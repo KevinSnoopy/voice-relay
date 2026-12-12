@@ -9,6 +9,7 @@ import VoiceRelayCore
 final class ScreenShareServer {
     private let port: UInt16
     private let pairing: PairingStore
+    private let devices: PairedDeviceStore?
     private let log: RelayLog
     private let queue = DispatchQueue(label: "com.voicerelay.screen.server")
     private var listener: NWListener?
@@ -24,11 +25,13 @@ final class ScreenShareServer {
     init(
         port: UInt16,
         pairing: PairingStore,
+        devices: PairedDeviceStore? = nil,
         log: RelayLog,
         preferences: @escaping () -> ScreenSharePreferences = { ScreenSharePreferences() }
     ) {
         self.port = port
         self.pairing = pairing
+        self.devices = devices
         self.log = log
         self.preferences = preferences
         self.focusObserver = NotificationCenter.default.addObserver(
@@ -212,15 +215,34 @@ final class ScreenShareServer {
             client.send(["op": "error", "code": "auth_required", "message": "缺少 HELLO"])
             return
         }
-        guard let encoded = object["mac"] as? String,
-              let mac = Data(base64Encoded: encoded),
-              pairing.verify(deviceMid: client.helloMid, challenge: client.challenge, mac: mac) else {
+        let verified: Bool
+        let identity: String
+        if let deviceID = object["device_id"] as? String,
+           let encoded = object["sig"] as? String,
+           let signature = Data(base64Encoded: encoded) {
+            verified = devices?.verify(
+                deviceID: deviceID,
+                signature: signature,
+                challenge: client.challenge,
+                mid: pairing.mid
+            ) ?? false
+            identity = deviceID
+            if verified { devices?.touch(deviceID: deviceID) }
+        } else if let encoded = object["mac"] as? String,
+                  let mac = Data(base64Encoded: encoded) {
+            verified = pairing.verify(deviceMid: client.helloMid, challenge: client.challenge, mac: mac)
+            identity = client.helloMid
+        } else {
+            verified = false
+            identity = client.helloMid
+        }
+        guard verified else {
             client.send(["op": "error", "code": "auth_failed", "message": "认证失败"])
             return
         }
         client.authed = true
         client.send(["op": "auth_ok", "session": UUID().uuidString])
-        log.event("screen_auth_ok", ["mid": client.helloMid])
+        log.event("screen_auth_ok", ["mid": identity])
     }
 
     private func handleAuthed(_ op: String, _ object: [String: Any], _ client: ScreenClient) {

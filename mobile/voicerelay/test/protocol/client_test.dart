@@ -84,9 +84,7 @@ void main() {
 
       RelayResult? result;
       Object? failure;
-      client
-          .stopStream(mode: 'polish', inject: false)
-          .then((value) => result = value, onError: (Object error) => failure = error);
+      client.stopStream(mode: 'polish', inject: false).then((value) => result = value, onError: (Object error) => failure = error);
       async.flushMicrotasks();
       expect(failure, isNull);
       expect(result?.path, 'confirm');
@@ -102,6 +100,150 @@ void main() {
       expect(transport.lastCommandSubtype, 0x10);
       final commandArgs = decodeJson(transport.lastCommandArgs!);
       expect(commandArgs['text'], '确认后的文本');
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('new Macs correlate concurrent results by request id', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true, requestIds: true, autoResult: false);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      RelayResult? first;
+      RelayResult? second;
+      client.stopStream().then((value) => first = value, onError: (Object _) {});
+      client.stopStream().then((value) => second = value, onError: (Object _) {});
+      async.flushMicrotasks();
+
+      transport.emitResult(2, '第二次');
+      async.flushMicrotasks();
+      expect(second?.text, '第二次');
+      expect(first, isNull);
+
+      transport.emitResult(1, '第一次');
+      async.flushMicrotasks();
+      expect(first?.text, '第一次');
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('an asynchronous error does not fail an unrelated recognition wait', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true, requestIds: true, autoResult: false);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      RelayResult? result;
+      Object? failure;
+      client.stopStream().then((value) => result = value, onError: (Object error) => failure = error);
+      async.flushMicrotasks();
+
+      transport.emit(Frame(
+        type: MsgType.error,
+        payload: encodeJson(<String, dynamic>{'code': 0x201, 'message': '音频缓冲已溢出'}),
+      ).encode());
+      async.flushMicrotasks();
+      expect(failure, isNull);
+
+      transport.emitResult(1, '正常结果');
+      async.flushMicrotasks();
+      expect(failure, isNull);
+      expect(result?.text, '正常结果');
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('concurrent commands of the same subtype accept only their own ack', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(
+        respondToPing: true,
+        requestIds: true,
+        autoAck: false,
+      );
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      Map<String, dynamic>? first;
+      Map<String, dynamic>? second;
+      client.sendCommand(CommandSubtype.cancel).then((value) => first = value);
+      client.sendCommand(CommandSubtype.cancel).then((value) => second = value);
+      async.flushMicrotasks();
+      expect(transport.commands, hasLength(2));
+
+      final firstCounter = transport._counterFromCommand(transport.commands[0]);
+      final secondCounter = transport._counterFromCommand(transport.commands[1]);
+      transport.emitAck(CommandSubtype.cancel, secondCounter);
+      async.flushMicrotasks();
+      expect(second, isNotNull);
+      expect(first, isNull);
+
+      transport.emitAck(CommandSubtype.cancel, firstCounter);
+      async.flushMicrotasks();
+      expect(first, isNotNull);
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('legacy same-subtype waiters cannot both consume one ack', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true, autoAck: false);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      final completions = <int>[];
+      final failures = <Object>[];
+      client.sendCommand(CommandSubtype.cancel).then((_) => completions.add(1), onError: (Object error) => failures.add(error));
+      client.sendCommand(CommandSubtype.cancel).then((_) => completions.add(2), onError: (Object error) => failures.add(error));
+      async.flushMicrotasks();
+
+      transport.emitAck(CommandSubtype.cancel, 1);
+      async.flushMicrotasks();
+      expect(completions, hasLength(1));
+
+      transport.emitAck(CommandSubtype.cancel, 2);
+      async.flushMicrotasks();
+      expect(completions, hasLength(2));
+      expect(failures, isEmpty);
+
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('cancel releases every concurrent recognition wait', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(
+        respondToPing: true,
+        requestIds: true,
+        autoResult: false,
+      );
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      final failures = <Object>[];
+      client.stopStream().then((_) {}, onError: (Object error) => failures.add(error));
+      client.stopStream().then((_) {}, onError: (Object error) => failures.add(error));
+      async.flushMicrotasks();
+      expect(failures, isEmpty);
+
+      unawaited(client.cancelRecognition());
+      async.flushMicrotasks();
+      expect(failures, hasLength(2));
+      expect(failures.whereType<RecognitionCancelled>(), hasLength(2));
 
       client.close();
       async.flushMicrotasks();
@@ -234,9 +376,18 @@ void main() {
 }
 
 class _FakeTransport implements RelayTransport {
-  _FakeTransport({required this.respondToPing});
+  _FakeTransport({
+    required this.respondToPing,
+    this.requestIds = false,
+    this.autoResult = true,
+    this.autoAck = true,
+  });
 
   final bool respondToPing;
+  final bool requestIds;
+  final bool autoResult;
+  final bool autoAck;
+  final List<List<int>> commands = <List<int>>[];
   final _incoming = StreamController<List<int>>.broadcast(sync: true);
   final _decoder = FrameDecoder();
   List<int>? lastStreamStart;
@@ -249,6 +400,41 @@ class _FakeTransport implements RelayTransport {
   Stream<List<int>> get incoming => _incoming.stream;
 
   void emit(List<int> bytes) => _incoming.add(bytes);
+
+  void emitResult(
+    int? requestId,
+    String text, {
+    String? raw,
+    String? mode,
+  }) {
+    _incoming.add(Frame(
+      type: MsgType.result,
+      payload: encodeJson(<String, dynamic>{
+        'ok': true,
+        'text': text,
+        'ms': 900,
+        'len': text.length,
+        'path': 'confirm',
+        if (requestId != null) 'requestId': requestId,
+        if (raw != null) 'raw': raw,
+        if (mode != null) 'mode': mode,
+      }),
+    ).encode());
+  }
+
+  void emitAck(int subtype, int counter) {
+    _incoming.add(Frame(
+      type: MsgType.commandAck,
+      payload: encodeJson(<String, dynamic>{
+        'sub': subtype,
+        'ok': true,
+        'code': 'ax',
+        if (requestIds) 'counter': counter,
+      }),
+    ).encode());
+  }
+
+  int _counterFromCommand(List<int> payload) => payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24);
 
   @override
   Future<void> connect() async {}
@@ -269,6 +455,7 @@ class _FakeTransport implements RelayTransport {
               'perms': <String, bool>{'accessibility': true},
               'challenge': base64Encode(List<int>.filled(32, 1)),
               'model': '已加载',
+              if (requestIds) 'requestIds': true,
             }),
           ).encode());
           break;
@@ -283,30 +470,18 @@ class _FakeTransport implements RelayTransport {
           break;
         case MsgType.streamStop:
           lastStreamStop = frame.payload;
-          _incoming.add(Frame(
-            type: MsgType.result,
-            payload: encodeJson(<String, dynamic>{
-              'ok': true,
-              'text': '确认文本',
-              'ms': 900,
-              'len': 4,
-              'path': 'confirm',
-              'raw': '原文',
-              'mode': 'polish',
-            }),
-          ).encode());
+          if (autoResult) {
+            final requestId = decodeJson(frame.payload)['requestId'] as int?;
+            emitResult(requestId, '确认文本', raw: '原文', mode: 'polish');
+          }
           break;
         case MsgType.command:
           lastCommandSubtype = frame.payload[0];
           lastCommandArgs = frame.payload.sublist(5);
-          _incoming.add(Frame(
-            type: MsgType.commandAck,
-            payload: encodeJson(<String, dynamic>{
-              'sub': frame.payload[0],
-              'ok': true,
-              'code': 'ax',
-            }),
-          ).encode());
+          commands.add(List<int>.from(frame.payload));
+          if (autoAck) {
+            emitAck(frame.payload[0], _counterFromCommand(frame.payload));
+          }
           break;
         case MsgType.ping:
           if (respondToPing) {

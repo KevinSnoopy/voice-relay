@@ -38,6 +38,20 @@ class SavedAddress {
   }
 }
 
+/// Partitions candidates without marking them as probed. Probe deduplication
+/// must happen when a group actually runs; filtering with a stateful predicate
+/// here would consume every IPv4/link-local candidate while building the IPv6
+/// group.
+({List<SavedAddress> ipv6, List<SavedAddress> ipv4, List<SavedAddress> linkLocal}) groupAddressProbes(
+  List<SavedAddress> addresses,
+) {
+  return (
+    ipv6: addresses.where((a) => a.isIPv6 && !a.isLinkLocal).toList(),
+    ipv4: addresses.where((a) => !a.isIPv6 && !a.isLinkLocal).toList(),
+    linkLocal: addresses.where((a) => a.isLinkLocal).toList(),
+  );
+}
+
 class SavedDevice {
   SavedDevice({
     required this.host,
@@ -52,12 +66,14 @@ class SavedDevice {
 
   final String host;
   final int port;
+
   /// Legacy 6-digit code. v2 devices leave it empty and never persist it.
   final String code;
   final String name;
   final String? deviceId;
   final String? fingerprint;
   final List<SavedAddress> addresses;
+
   /// Last address that completed a connection, reused first.
   final String? lastGood;
 
@@ -75,8 +91,7 @@ class SavedDevice {
   /// IPv4 → link-local), then the legacy host/port fallback.
   List<SavedAddress> get orderedAddresses {
     final result = <SavedAddress>[];
-    bool contains(SavedAddress address) =>
-        result.any((item) => item.host == address.host && item.port == address.port);
+    bool contains(SavedAddress address) => result.any((item) => item.host == address.host && item.port == address.port);
     final last = lastGood;
     if (last != null) {
       for (final address in addresses) {
@@ -140,8 +155,7 @@ class SavedDevice {
         lastGood: json['lastGood'] as String?,
       );
 
-  static String encodeList(List<SavedDevice> items) =>
-      jsonEncode(items.map((item) => item.toJson()).toList());
+  static String encodeList(List<SavedDevice> items) => jsonEncode(items.map((item) => item.toJson()).toList());
 
   static List<SavedDevice> decodeList(String? raw) {
     if (raw == null || raw.isEmpty) return <SavedDevice>[];
