@@ -360,9 +360,17 @@ public enum AXFocus {
         copyAttribute(element, kAXRoleAttribute) as? String
     }
 
+    static let editableRoles: Set<String> = [
+        kAXTextFieldRole, kAXTextAreaRole, "AXComboBox", "AXSearchField"
+    ]
+
+    static func isTextualRole(_ role: String?) -> Bool {
+        guard let role else { return false }
+        return editableRoles.contains(role)
+    }
+
     public static func isTextual(_ element: AXUIElement) -> Bool {
-        guard let role = role(element) else { return false }
-        return role == kAXTextFieldRole || role == kAXTextAreaRole || role == "AXComboBox" || role == "AXSearchField"
+        isTextualRole(role(element))
     }
 
     public static func canFocus(_ element: AXUIElement) -> Bool {
@@ -371,23 +379,25 @@ public enum AXFocus {
     }
 
     public static func isEditable(_ element: AXUIElement) -> Bool {
-        guard let role = role(element) else { return false }
-        if role == kAXTextFieldRole || role == kAXTextAreaRole || role == "AXComboBox" {
-            if let settable = copyAttribute(element, kAXValueAttribute) as? String, !settable.isEmpty {
-                // value exists; editable check below still applies
-            }
-            var settable = DarwinBoolean(false)
-            if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success {
-                return settable.boolValue
-            }
-            return true
+        guard isTextual(element) else { return false }
+        var settable = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success {
+            return settable.boolValue
         }
-        return false
+        // Some Web/Electron fields do not expose settable AXValue even though
+        // they accept keyboard input. Role-based selection + Unicode injection
+        // remains a valid fallback for those fields.
+        return true
     }
 
     public static func focusedElement(pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         return copyAttribute(app, kAXFocusedUIElementAttribute) as! AXUIElement?
+    }
+
+    public static func focusedWindow(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        return copyAttribute(app, kAXFocusedWindowAttribute) as! AXUIElement?
     }
 
     public static func focusedString(pid: pid_t) -> String? {
@@ -471,6 +481,8 @@ public enum AXFocus {
             roleName = "文本区"
         case "AXComboBox":
             roleName = "下拉输入框"
+        case "AXSearchField":
+            roleName = "搜索框"
         default:
             roleName = role.isEmpty ? "焦点" : role
         }
@@ -525,12 +537,26 @@ public struct FocusTarget {
     public var bundleId: String
     public var detail: String
     public var editable: Bool
+    public var reason: String?
+    public var fieldCount: Int?
+    public var focusedIndex: Int?
 
-    public init(appName: String, bundleId: String, detail: String, editable: Bool) {
+    public init(
+        appName: String,
+        bundleId: String,
+        detail: String,
+        editable: Bool,
+        reason: String? = nil,
+        fieldCount: Int? = nil,
+        focusedIndex: Int? = nil
+    ) {
         self.appName = appName
         self.bundleId = bundleId
         self.detail = detail
         self.editable = editable
+        self.reason = reason
+        self.fieldCount = fieldCount
+        self.focusedIndex = focusedIndex
     }
 }
 
@@ -560,18 +586,63 @@ public final class AppController {
         return (app.localizedName ?? app.bundleIdentifier ?? "未知", app.bundleIdentifier ?? "", app.processIdentifier)
     }
 
-    public func focusTarget() -> FocusTarget {
+    private var fieldProbe: (pid: pid_t, date: Date, focused: AXUIElement?, window: AXUIElement?, elements: [AXUIElement])?
+    private let fieldProbeLifetime: TimeInterval = 8
+
+    private func sameElement(_ lhs: AXUIElement?, _ rhs: AXUIElement?) -> Bool {
+        if let lhs, let rhs { return CFEqual(lhs, rhs) }
+        return lhs == nil && rhs == nil
+    }
+
+    public func focusTarget(probeFields: Bool = false) -> FocusTarget {
         guard let front = frontApp() else {
-            return FocusTarget(appName: "未知", bundleId: "", detail: "", editable: false)
+            fieldProbe = nil
+            return FocusTarget(appName: "未知", bundleId: "", detail: "", editable: false, reason: "no_app")
         }
-        guard let element = AXFocus.focusedElement(pid: front.pid) else {
-            return FocusTarget(appName: front.name, bundleId: front.bundleId, detail: "", editable: false)
+        guard AXIsProcessTrusted() else {
+            fieldProbe = nil
+            return FocusTarget(appName: front.name, bundleId: front.bundleId, detail: "", editable: false, reason: "no_accessibility")
+        }
+        guard !IsSecureEventInputEnabled() else {
+            fieldProbe = nil
+            return FocusTarget(appName: front.name, bundleId: front.bundleId, detail: "", editable: false, reason: "secure_input")
+        }
+
+        let focused = AXFocus.focusedElement(pid: front.pid)
+        let window = AXFocus.focusedWindow(pid: front.pid)
+        let cacheExpired = fieldProbe.map { probe in
+            probe.pid != front.pid ||
+                Date().timeIntervalSince(probe.date) > fieldProbeLifetime ||
+                !sameElement(probe.focused, focused) ||
+                !sameElement(probe.window, window)
+        } ?? true
+        if probeFields || cacheExpired {
+            let elements = AXFocus.allEditableElements(pid: front.pid)
+            fieldProbe = (front.pid, Date(), focused, window, elements)
+        }
+
+        let editable = focused.map(AXFocus.isEditable) ?? false
+        let detail = focused.flatMap(AXFocus.descriptor) ?? ""
+        let elements = fieldProbe?.elements
+        let focusedIndex = elements.flatMap { fields in
+            focused.flatMap { current in fields.firstIndex(where: { CFEqual($0, current) }).map { $0 + 1 } }
+        }
+        let reason: String?
+        if editable {
+            reason = nil
+        } else if focused == nil {
+            reason = "no_focus"
+        } else {
+            reason = "not_editable"
         }
         return FocusTarget(
             appName: front.name,
             bundleId: front.bundleId,
-            detail: AXFocus.descriptor(element) ?? "",
-            editable: AXFocus.isEditable(element)
+            detail: detail,
+            editable: editable,
+            reason: reason,
+            fieldCount: elements?.count,
+            focusedIndex: focusedIndex
         )
     }
 

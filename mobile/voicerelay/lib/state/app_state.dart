@@ -53,8 +53,8 @@ class QuickCommandResult {
 }
 
 class AppState extends ChangeNotifier with WidgetsBindingObserver {
-  final VoiceRelayClient client = VoiceRelayClient();
-  final MicRecorder recorder = MicRecorder();
+  final VoiceRelayClient client;
+  final MicRecorder recorder;
   final StatusNotifications _notifications = StatusNotifications();
   bool _statusNotificationStarted = false;
 
@@ -112,13 +112,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _ticker;
   bool _cancelBySwipe = false;
   bool _recordingStarting = false;
-  bool _stopRequested = false;
+  _PendingStop? _pendingStop;
+  bool _disposed = false;
+
+  String? frontFocusReason;
+  int? frontFieldCount;
+  int? frontFocusedIndex;
 
   bool get connected => client.isConnected;
+  bool get recordingStarting => _recordingStarting;
   String? get screenDeviceId => client.pairedDeviceId.isEmpty ? null : client.pairedDeviceId;
   int get screenPort => client.screenPort > 0 ? client.screenPort : port + VoiceRelayClient.legacyScreenPortOffset;
 
-  AppState() {
+  AppState({VoiceRelayClient? injectedClient, MicRecorder? injectedRecorder})
+      : client = injectedClient ?? VoiceRelayClient(),
+        recorder = injectedRecorder ?? MicRecorder() {
     WidgetsBinding.instance.addObserver(this);
     client.onLevel = (value) {
       level = value;
@@ -129,11 +137,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       partialText = text;
       notifyListeners();
     };
-    client.onFrontApp = (app, bundle, focus, editable) {
+    client.onFrontApp = (app, bundle, focus, editable, {reason, fieldCount, focusedIndex}) {
       frontApp = app;
       frontBundle = bundle;
       frontFocus = focus;
       frontEditable = editable;
+      frontFocusReason = reason;
+      frontFieldCount = fieldCount;
+      frontFocusedIndex = focusedIndex;
       notifyListeners();
     };
     client.onState = (_, __) => notifyListeners();
@@ -141,14 +152,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _ticker?.cancel();
       _ticker = null;
       _recordingStarting = false;
-      _stopRequested = false;
+      _pendingStop = null;
       startedAt = null;
       level = 0;
       partialText = '';
-      frontApp = '';
-      frontBundle = '';
-      frontFocus = '';
-      frontEditable = false;
+      _clearFrontFocus();
       unawaited(_resetRecording());
       _statusNotificationStarted = false;
       unawaited(_notifications.hide());
@@ -163,6 +171,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     };
     unawaited(refreshPermissions());
+  }
+
+  void _clearFrontFocus() {
+    frontApp = '';
+    frontBundle = '';
+    frontFocus = '';
+    frontEditable = false;
+    frontFocusReason = null;
+    frontFieldCount = null;
+    frontFocusedIndex = null;
   }
 
   Future<void> load() async {
@@ -226,7 +244,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       await LegacyCodeStore.saveDeviceCodes(stored);
       await prefs.setString('savedDevices', SavedDevice.encodeList(savedDevices));
     }
-    savedDevices = savedDevices.map((device) => device.isV2 ? device : device.copyWith(code: stored[device.id] ?? '')).toList();
+    savedDevices =
+        savedDevices.map((device) => device.isV2 ? device : device.copyWith(code: stored[device.id] ?? '')).toList();
   }
 
   @override
@@ -263,6 +282,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _resetRecording();
     busy = true;
     error = null;
+    _clearFrontFocus();
     phase = Phase.connecting;
     notifyListeners();
     try {
@@ -307,6 +327,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _resetRecording();
     busy = true;
     error = null;
+    _clearFrontFocus();
     phase = Phase.connecting;
     notifyListeners();
     final transport = BleTransport(device: device);
@@ -379,7 +400,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _rememberDevice({required String host, required int port, required String code, String name = ''}) async {
+  Future<void> _rememberDevice(
+      {required String host, required int port, required String code, String name = ''}) async {
     if (host.isEmpty) return;
     final device = SavedDevice(host: host, port: port, code: code, name: name.isEmpty ? host : name);
     final codes = await LegacyCodeStore.loadDeviceCodes();
@@ -429,6 +451,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _resetRecording();
     busy = true;
     error = null;
+    _clearFrontFocus();
     phase = Phase.connecting;
     notifyListeners();
     try {
@@ -492,6 +515,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _resetRecording();
     busy = true;
     error = null;
+    _clearFrontFocus();
     phase = Phase.connecting;
     notifyListeners();
     try {
@@ -738,6 +762,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     } else {
       bluetoothGranted = await _hasPermission(Permission.bluetooth);
     }
+    if (_disposed) return;
     permissionsLoaded = true;
     notifyListeners();
   }
@@ -759,11 +784,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> startRecording() async {
-    if (!connected || _recordingStarting || phase == Phase.listening || phase == Phase.recognizing || phase == Phase.review) {
+    if (!connected ||
+        _recordingStarting ||
+        phase == Phase.listening ||
+        phase == Phase.recognizing ||
+        phase == Phase.review) {
       return;
     }
     _recordingStarting = true;
-    _stopRequested = false;
+    _pendingStop = null;
     _cancelBySwipe = false;
     error = null;
     notice = null;
@@ -790,15 +819,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         }
       });
       notifyListeners();
-      if (_stopRequested) {
-        final cancel = _cancelBySwipe;
-        _stopRequested = false;
+      final pendingStop = _pendingStop;
+      if (pendingStop != null) {
+        final cancel = pendingStop == _PendingStop.cancel || _cancelBySwipe;
+        _pendingStop = null;
         _recordingStarting = false;
         await stopRecording(cancel: cancel);
       }
     } catch (e) {
       await recorder.stop();
       startedAt = null;
+      _pendingStop = null;
       if (connected) phase = Phase.connected;
       error = '无法开始录音：$e';
     } finally {
@@ -813,7 +844,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> stopRecording({bool cancel = false}) async {
     if (_recordingStarting) {
-      _stopRequested = cancel || _cancelBySwipe;
+      final requested = cancel || _cancelBySwipe ? _PendingStop.cancel : _PendingStop.stop;
+      // Cancellation is stronger than an ordinary release if both arrive.
+      if (_pendingStop != _PendingStop.cancel) _pendingStop = requested;
       return;
     }
     if (phase != Phase.listening) return;
@@ -1249,7 +1282,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _ticker?.cancel();
     _ticker = null;
     _recordingStarting = false;
-    _stopRequested = false;
+    _pendingStop = null;
     _cancelBySwipe = false;
     startedAt = null;
     level = 0;
@@ -1260,6 +1293,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     recorder.dispose();
@@ -1267,3 +1301,5 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     super.dispose();
   }
 }
+
+enum _PendingStop { stop, cancel }

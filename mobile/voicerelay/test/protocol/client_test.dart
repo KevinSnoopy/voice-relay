@@ -84,7 +84,9 @@ void main() {
 
       RelayResult? result;
       Object? failure;
-      client.stopStream(mode: 'polish', inject: false).then((value) => result = value, onError: (Object error) => failure = error);
+      client
+          .stopStream(mode: 'polish', inject: false)
+          .then((value) => result = value, onError: (Object error) => failure = error);
       async.flushMicrotasks();
       expect(failure, isNull);
       expect(result?.path, 'confirm');
@@ -248,8 +250,12 @@ void main() {
 
       final completions = <int>[];
       final failures = <Object>[];
-      client.sendCommand(CommandSubtype.cancel).then((_) => completions.add(1), onError: (Object error) => failures.add(error));
-      client.sendCommand(CommandSubtype.cancel).then((_) => completions.add(2), onError: (Object error) => failures.add(error));
+      client
+          .sendCommand(CommandSubtype.cancel)
+          .then((_) => completions.add(1), onError: (Object error) => failures.add(error));
+      client
+          .sendCommand(CommandSubtype.cancel)
+          .then((_) => completions.add(2), onError: (Object error) => failures.add(error));
       async.flushMicrotasks();
 
       transport.emitAck(CommandSubtype.cancel, 1);
@@ -323,6 +329,41 @@ void main() {
       async.flushMicrotasks();
       expect(partials, <String>['你好世界']);
 
+      client.close();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('front app state carries focus reason and field position', () {
+    fakeAsync((async) {
+      final transport = _FakeTransport(respondToPing: true);
+      final client = VoiceRelayClient(now: () => DateTime(2026, 1, 1));
+      String? lastReason;
+      int? lastCount;
+      int? lastIndex;
+      client.onFrontApp = (app, bundle, focus, editable, {focusedIndex, fieldCount, reason}) {
+        lastReason = reason;
+        lastCount = fieldCount;
+        lastIndex = focusedIndex;
+      };
+      client.connectWith(transport, code: '123456', name: '测试手机');
+      async.flushMicrotasks();
+
+      transport.emit(Frame(
+        type: MsgType.state,
+        payload: encodeJson(<String, dynamic>{
+          'app': 'Safari',
+          'editable': false,
+          'focusReason': 'no_focus',
+          'fieldCount': 4,
+          'focusedIndex': 2,
+        }),
+      ).encode());
+      async.flushMicrotasks();
+
+      expect(lastReason, 'no_focus');
+      expect(lastCount, 4);
+      expect(lastIndex, 2);
       client.close();
       async.flushMicrotasks();
     });
@@ -477,7 +518,8 @@ class _FakeTransport implements RelayTransport {
     ).encode());
   }
 
-  int _counterFromCommand(List<int> payload) => payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24);
+  int _counterFromCommand(List<int> payload) =>
+      payload[1] | (payload[2] << 8) | (payload[3] << 16) | (payload[4] << 24);
 
   @override
   Future<void> connect() async {}

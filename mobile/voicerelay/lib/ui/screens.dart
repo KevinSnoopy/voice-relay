@@ -8,6 +8,8 @@ import '../protocol/address.dart';
 import '../protocol/wire.dart';
 import '../state/app_state.dart';
 import 'components.dart';
+import 'focus_status.dart';
+export 'focus_status.dart';
 import 'scan_screen.dart';
 import 'history_screen.dart';
 import 'screen_preview_card.dart';
@@ -75,8 +77,10 @@ class _HomeShellState extends State<HomeShell> {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.mic_none_rounded), selectedIcon: Icon(Icons.mic_rounded), label: '输入'),
           NavigationDestination(icon: Icon(Icons.history_rounded), label: '历史'),
-          NavigationDestination(icon: Icon(Icons.laptop_mac_outlined), selectedIcon: Icon(Icons.laptop_mac_rounded), label: '设备'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: '设置'),
+          NavigationDestination(
+              icon: Icon(Icons.laptop_mac_outlined), selectedIcon: Icon(Icons.laptop_mac_rounded), label: '设备'),
+          NavigationDestination(
+              icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings_rounded), label: '设置'),
         ],
       ),
     );
@@ -241,7 +245,8 @@ class WelcomeScreen extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Text('连上后的样子', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: vrInkOf(context))),
+                        Text('连上后的样子',
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: vrInkOf(context))),
                         const Spacer(),
                         const _Pill(text: '延迟因设备而异', color: vrSuccess),
                       ],
@@ -554,7 +559,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     ListTile(
                       dense: true,
                       leading: const Icon(Icons.bluetooth_searching_rounded, size: 20),
-                      title: Text(result.device.platformName.isEmpty ? '未命名设备' : result.device.platformName, style: const TextStyle(fontSize: 13)),
+                      title: Text(result.device.platformName.isEmpty ? '未命名设备' : result.device.platformName,
+                          style: const TextStyle(fontSize: 13)),
                       subtitle: Text(result.device.remoteId.str, style: const TextStyle(fontSize: 10)),
                       onTap: () => _connectBle(result.device),
                     ),
@@ -601,13 +607,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             const SizedBox(height: 16),
             FilledButton(
               onPressed: busy ? null : _connect,
-              child: busy ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('连接'),
+              child: busy
+                  ? const SizedBox(
+                      width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('连接'),
             ),
             const SizedBox(height: 10),
             if (widget.state.error != null)
               Container(
                 padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: vrWarning.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)),
+                decoration:
+                    BoxDecoration(color: vrWarning.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(12)),
                 child: Text(widget.state.error!, style: const TextStyle(fontSize: 12, color: VRTokens.warningLabel)),
               ),
             const SizedBox(height: 18),
@@ -617,7 +627,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('连不上时先看这四项', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInkOf(context))),
+                    Text('连不上时先看这四项',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: vrInkOf(context))),
                     const SizedBox(height: 4),
                     Text(
                       '① 手机和 Mac 在同一 Wi-Fi ② Mac 端 App 在运行 ③ 已允许辅助功能 ④ 防火墙没拦 8787。公司 Wi-Fi 常在客户端隔离，这时改用蓝牙或手填 IP。',
@@ -679,6 +690,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       deviceId: state.screenDeviceId,
                       macName: state.macName,
                       enabled: state.transportLabel != '蓝牙',
+                      appState: state,
                       mid: state.deviceMid,
                     ),
                     const SizedBox(height: 10),
@@ -716,7 +728,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           const Icon(Icons.error_outline_rounded, color: vrWarning, size: 18),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(state.error!, style: const TextStyle(fontSize: 12, color: VRTokens.warningText)),
+                            child:
+                                Text(state.error!, style: const TextStyle(fontSize: 12, color: VRTokens.warningText)),
                           ),
                           TextButton(
                             onPressed: () => _copy(context, state.recentText),
@@ -796,7 +809,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('正在识别…', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: vrInkOf(context))),
+                                Text('正在识别…',
+                                    style:
+                                        TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: vrInkOf(context))),
                                 const SizedBox(height: 2),
                                 Text('在 Mac 上处理，不会上传音频', style: TextStyle(fontSize: 11, color: vrMutedOf(context))),
                               ],
@@ -814,7 +829,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(
                       margin: const EdgeInsets.only(top: 10),
                       padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(color: vrBorderOf(context).withValues(alpha: 0.5), borderRadius: BorderRadius.circular(12)),
+                      decoration: BoxDecoration(
+                          color: vrBorderOf(context).withValues(alpha: 0.5), borderRadius: BorderRadius.circular(12)),
                       child: Row(
                         children: [
                           Icon(Icons.link_off_rounded, size: 18, color: vrMutedOf(context)),
@@ -876,7 +892,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _handleDown(PointerDownEvent event) {
     final state = widget.state;
-    if (!state.connected || state.phase == Phase.listening || state.phase == Phase.recognizing || state.phase == Phase.review) return;
+    if (!state.connected ||
+        state.phase == Phase.listening ||
+        state.phase == Phase.recognizing ||
+        state.phase == Phase.review) {
+      return;
+    }
     _pressY = event.position.dy;
     _cancelled = false;
     HapticFeedback.mediumImpact();
@@ -884,7 +905,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _handleMove(PointerMoveEvent event) {
-    if (_pressY == null || widget.state.phase != Phase.listening || _cancelled) return;
+    if (_pressY == null || widget.state.phase != Phase.listening || _cancelled) {
+      return;
+    }
     if (event.position.dy - _pressY! < -64) {
       _cancelled = true;
       widget.state.markSwipeCancel();
@@ -942,7 +965,8 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 12),
               VrModeSelector(
                 options: [
-                  for (final option in textModeOptions) VrModeOption(id: option.id, label: option.label, hint: option.hint),
+                  for (final option in textModeOptions)
+                    VrModeOption(id: option.id, label: option.label, hint: option.hint),
                 ],
                 selectedId: state.textMode,
                 onSelect: state.setTextMode,
@@ -1072,6 +1096,14 @@ class _StatusBar extends StatelessWidget {
   }
 }
 
+bool _canSelectInputField(AppState state) {
+  if (state.frontEditable || !state.connected) return false;
+  return switch (state.frontFocusReason) {
+    'no_accessibility' || 'secure_input' || 'no_app' => false,
+    _ => true,
+  };
+}
+
 class _MacControlCard extends StatefulWidget {
   const _MacControlCard({required this.state});
 
@@ -1097,7 +1129,8 @@ class _MacControlCardState extends State<_MacControlCard> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final enabled = state.connected && !state.controlBusy && state.phase != Phase.listening && state.phase != Phase.recognizing;
+    final enabled =
+        state.connected && !state.controlBusy && state.phase != Phase.listening && state.phase != Phase.recognizing;
 
     Widget action(String label, String shortcut, IconData icon, int subtype, {Map<String, dynamic> args = const {}}) {
       return Expanded(
@@ -1149,12 +1182,50 @@ class _MacControlCardState extends State<_MacControlCard> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          if (state.frontApp.isNotEmpty && !state.frontEditable)
-            const Padding(
-              padding: EdgeInsets.only(top: 3, right: 6),
+          if (state.frontApp.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 3, right: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    state.frontEditable ? Icons.edit_rounded : Icons.warning_amber_rounded,
+                    size: 12,
+                    color: state.frontEditable ? vrSuccess : vrWarning,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      macFocusStatusText(state),
+                      key: const Key('macFocusStatus'),
+                      style: TextStyle(fontSize: 10, color: state.frontEditable ? vrSuccess : vrWarning),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (_canSelectInputField(state))
+                    SizedBox(
+                      height: 24,
+                      child: TextButton(
+                        key: const Key('selectInputField'),
+                        onPressed: state.controlBusy ? null : () => _run(context, CommandSubtype.activateFocus),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 24),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('选输入框', style: TextStyle(fontSize: 10)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (state.frontFocus.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2, right: 6),
               child: Text(
-                '当前 App 没有可输入焦点',
-                style: TextStyle(fontSize: 10, color: vrWarning),
+                '焦点：${state.frontFocus}',
+                style: TextStyle(fontSize: 10, color: vrMutedOf(context)),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -1523,7 +1594,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         newPort: parsed.port ?? fallbackPort,
                         newCode: _code.text,
                       );
-                      if (ok && context.mounted && !widget.embedded) Navigator.of(context).pop();
+                      if (ok && context.mounted && !widget.embedded) {
+                        Navigator.of(context).pop();
+                      }
                     },
               child: Text(state.busy ? '连接中…' : '保存并重连'),
             ),
@@ -1633,7 +1706,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text('AI 模式需要在 Mac 端设置里配置服务地址与 API Key；没有配置时直接输入原文。', style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
+            Text('AI 模式需要在 Mac 端设置里配置服务地址与 API Key；没有配置时直接输入原文。',
+                style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
             const SizedBox(height: 18),
             const VrSectionTitle('隐私'),
             const SizedBox(height: 8),
@@ -1675,7 +1749,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text('AI 文本处理与屏幕共享的开关都在 Mac 端；手机音频只在局域网内传输，不上传云端。', style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
+            Text('AI 文本处理与屏幕共享的开关都在 Mac 端；手机音频只在局域网内传输，不上传云端。',
+                style: TextStyle(fontSize: 10, color: vrMutedOf(context))),
             const SizedBox(height: 18),
             const VrSectionTitle('剪贴板'),
             const SizedBox(height: 8),

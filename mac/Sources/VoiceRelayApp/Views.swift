@@ -4,318 +4,795 @@ import VoiceRelayCore
 
 private let accent = VRDesign.accent
 
+
+// MARK: - 状态栏弹窗
+
+/// 菜单栏弹窗（v2）。固定 320 × 420，自上而下五个带：
+/// 品牌行 → 状态行（整行可点，展开连接详情）→ 告警横幅（只在需要处理时出现）
+/// → 电平条 → 主内容（最近上屏 / 配对码）→ 底部操作栏。
 struct PopoverView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.openWindow) private var openWindow
-    @State private var showQR = false
+
     @State private var showDetails = false
+    @State private var showQR = false
+    @State private var showQuitConfirm = false
+    @State private var qrImage: NSImage?
+    @State private var hoveredIndex: Int?
+    @State private var toast: String?
+
+    private let popWidth: CGFloat = 320
+    private let popHeight: CGFloat = 420
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if state.permissions["accessibility"] != .granted {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                    Text("需要辅助功能权限才能直接写入光标")
-                    Spacer()
-                    Button("去修复") {
-                        state.openPermissions()
-                        openWindow(id: "settings")
-                    }
-                    .buttonStyle(.link)
-                }
-                .font(.system(size: 10))
-                .foregroundStyle(Color.orange)
-                .padding(.horizontal, 14)
-                .frame(height: 28)
-                .background(Color.orange.opacity(0.08))
+            if let banner = alertBanner {
+                alertBannerView(banner)
             }
-            levelArea
-            // v1.1: two fixed summary rows collapse into one tappable line;
-            // details expand on demand to keep the popover calm (§04).
-            summaryRow
-            Divider()
-            content
-            Divider()
+            if showDetails {
+                connectionDetails
+            }
+            if state.snapshot.connected {
+                meter
+            }
+            Divider().overlay(Color.primary.opacity(0.08))
+            mainContent
+            Divider().overlay(Color.primary.opacity(0.08))
             footer
         }
-        .frame(width: 320, height: 420)
+        .frame(width: popWidth, height: popHeight)
         .background(Color(nsColor: .windowBackgroundColor))
-        .sheet(isPresented: $showQR) {
-            PairingSheet().environmentObject(state)
+        .overlay(alignment: .bottom) { toastOverlay }
+        .confirmationDialog("退出 VoiceRelay？", isPresented: $showQuitConfirm, titleVisibility: .visible) {
+            Button("退出", role: .destructive) { state.quit() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("退出后手机会断开连接，下次使用需要重新配对。")
+        }
+        .onChange(of: showQR) { showing in
+            guard showing else {
+                qrImage = nil
+                return
+            }
+            state.beginPairing()
+            qrImage = state.qrImage(scale: 5)
         }
     }
 
-    private var summaryRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showDetails.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.\(showDetails ? "up" : "down")")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text("运行状态")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(state.screenSharing ? "屏幕共享中" : "就绪")
-                        .font(.system(size: 11))
-                        .foregroundStyle(state.screenSharing ? Color.accentColor : .secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if showDetails {
-                HStack(spacing: 6) {
-                    Image(systemName: "wand.and.stars").font(.system(size: 10)).foregroundStyle(.secondary)
-                    Text("AI 文本处理").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(state.aiStatusLabel)
-                        .font(.system(size: 11))
-                        .foregroundStyle(state.aiKeyPresent ? Color.accentColor : .secondary)
-                }
-                HStack(spacing: 6) {
-                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 10)).foregroundStyle(.secondary)
-                    Text("屏幕共享").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(state.screenSharing ? "运行中" : "未开启")
-                        .font(.system(size: 11))
-                        .foregroundStyle(state.screenSharing ? Color.accentColor : .secondary)
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
-    }
+    // MARK: 顶部
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 7, height: 7)
-            Text(statusText)
-                .font(.system(size: 12, weight: .medium))
-            Spacer()
-            Button {
-                openWindow(id: "settings")
-                NSApp.activate(ignoringOtherApps: true)
-            } label: {
-                Image(systemName: "gearshape")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                brandMark
+                Text("VoiceRelay")
+                    .font(.system(size: 14, weight: .semibold, design: .serif))
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            .help("设置")
+            statusRow
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
-    private var levelArea: some View {
-        HStack(alignment: .center, spacing: 10) {
-            LevelBars(level: state.snapshot.level, active: state.snapshot.connected)
-                .frame(width: 210, height: 44)
-            Spacer()
-            if state.snapshot.connected {
-                Text(state.snapshot.level > 0 ? "收音中" : "待命")
-                    .font(.system(size: 11))
+    private var brandMark: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(accent)
+            Image(systemName: "mic.fill")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Color.white)
+        }
+        .frame(width: 18, height: 18)
+        .accessibilityHidden(true)
+    }
+
+    private var statusRow: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                showDetails.toggle()
+                // 详情与二维码共用同一块空间，同时展开会把底部操作栏顶出弹窗。
+                if showDetails { showQR = false }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+                Text(statusTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                if let subtitle = statusSubtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(showDetails ? 180 : 0))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(statusTitle)
+        .accessibilityHint("展开连接详情")
+    }
+
+    // MARK: 告警横幅
+
+    private struct Banner {
+        let icon: String
+        let title: String
+        let detail: String
+        let tint: Color
+        let actionTitle: String
+        let action: () -> Void
+    }
+
+    private var alertBanner: Banner? {
+        // 权限状态还没刷新时（key 为空）不报警，避免启动瞬间闪一条假警告。
+        if let status = state.permissions["accessibility"], status != .granted {
+            return Banner(
+                icon: "exclamationmark.triangle.fill",
+                title: "需要辅助功能权限",
+                detail: "授权后识别结果才能直接写入光标。",
+                tint: .orange,
+                actionTitle: "去授权"
+            ) {
+                state.openPermissions()
+                openSettings()
             }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 72)
+        if let error = state.lastError {
+            return Banner(
+                icon: "xmark.octagon.fill",
+                title: "出错了",
+                detail: error,
+                tint: .red,
+                actionTitle: "去排查"
+            ) {
+                openSettings()
+            }
+        }
+        return nil
     }
 
+    private func alertBannerView(_ banner: Banner) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: banner.icon)
+                .font(.system(size: 12))
+                .foregroundStyle(banner.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(banner.title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                Text(banner.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button(banner.actionTitle, action: banner.action)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(banner.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    // MARK: 连接详情
+
+    private var connectionDetails: some View {
+        VStack(spacing: 0) {
+            detailRow("通道", "局域网 · \(state.pairingHost)")
+            detailRow("端口", "\(state.snapshot.port)")
+            detailRow("后端", backendLabel)
+            detailRow("模型", state.snapshot.model)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    private func detailRow(_ title: String, _ value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: 电平
+
+    private var meter: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            LevelBars(level: state.snapshot.level, active: state.snapshot.connected && state.snapshot.level > 0)
+                .frame(height: 28)
+            Spacer(minLength: 0)
+            Text(meterCaption)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+    }
+
+    private var meterCaption: String {
+        if state.modelLoading { return "模型加载中…" }
+        if !state.snapshot.connected { return "等待手机连接" }
+        return state.snapshot.level > 0 ? "收音中" : "待命"
+    }
+
+    // MARK: 主内容
+
     @ViewBuilder
-    private var content: some View {
-        if state.snapshot.connected {
-            VStack(alignment: .leading, spacing: 0) {
+    private var mainContent: some View {
+        // 用 GeometryReader 拿到剩余高度：内容区高度随告警横幅 / 详情展开而变化，
+        // 二维码必须按可用高度自适应，否则会把底部操作栏挤出弹窗。
+        GeometryReader { geometry in
+            if state.snapshot.connected {
+                recentList
+            } else {
+                pairingCard(available: geometry.size.height)
+            }
+        }
+    }
+
+    private var recentList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
                 Text("最近上屏")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 4)
-                if state.recent.isEmpty {
-                    VStack(spacing: 6) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 22))
-                            .foregroundStyle(.tertiary)
-                        Text("还没有上过屏")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(Array(state.recent.enumerated()), id: \.offset) { _, item in
-                                Button {
-                                    state.copy(item.text)
-                                } label: {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(item.displayText)
-                                                .font(.system(size: 12))
-                                                .lineLimit(2)
-                                                .multilineTextAlignment(.leading)
-                                            Text("\(item.appName) · \(item.totalMs) ms · \(item.statusLabel)")
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: item.path == "ime" ? "arrow.up.circle.fill" : (item.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"))
-                                            .foregroundStyle(item.path == "ime" ? accent : (item.ok ? Color.green : Color.orange))
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                Divider().padding(.leading, 16)
+                Spacer()
+                if !state.recent.isEmpty {
+                    Text("共 \(state.recent.count) 条")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            if state.recent.isEmpty {
+                VStack(spacing: 7) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.tertiary)
+                    Text("还没有上过屏")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Text("在手机上按住说话，识别结果会出现在这里")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 20)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(state.recent.prefix(3).enumerated()), id: \.offset) { index, item in
+                            recentRow(item, index: index)
+                            if index < min(state.recent.count, 3) - 1 {
+                                Divider().overlay(Color.primary.opacity(0.06)).padding(.leading, 14)
                             }
                         }
                     }
                 }
             }
-            .frame(maxHeight: .infinity)
-        } else {
-            VStack(spacing: 10) {
-                Text("等待手机连接")
-                    .font(.system(size: 13, weight: .medium))
-                Text(state.pairingCode)
-                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                    .textSelection(.enabled)
-                Text("在手机上输入这 6 位配对码")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button("显示二维码") { showQR = true }
-                    Button("重新生成") { state.rotatePairingCode() }
-                }
-                .padding(.top, 2)
-                if let error = state.lastError {
-                    Text(error)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func recentRow(_ item: DeliveredText, index: Int) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.displayText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 4) {
+                    Image(systemName: deliveryIcon(item))
+                        .font(.system(size: 9))
+                        .foregroundStyle(deliveryTint(item))
+                    Text("\(item.appName) · \(item.totalMs) ms · \(item.statusLabel)")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .padding(.horizontal, 24)
+                        .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Spacer(minLength: 0)
+            Menu {
+                Button("复制", action: { copyText(item.text) })
+                Button("删除", role: .destructive) { deleteRecent(index) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(hoveredIndex == index ? 1 : 0.4)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture { copyText(item.text) }
+        .onHover { inside in hoveredIndex = inside ? index : nil }
     }
+
+    private func deliveryIcon(_ item: DeliveredText) -> String {
+        if item.path == "ime" { return "arrow.up.circle.fill" }
+        return item.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+    }
+
+    private func deliveryTint(_ item: DeliveredText) -> Color {
+        if item.path == "ime" { return accent }
+        return item.ok ? VRDesign.success : .orange
+    }
+
+    // MARK: 配对
+
+    private func pairingCard(available: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            if showQR {
+                qrPanel(available: available)
+            } else {
+                codePanel
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var codePanel: some View {
+        VStack(spacing: 9) {
+            Text("等待手机连接")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.primary)
+            Text(pairingCodeText)
+                .font(.system(size: 28, weight: .semibold, design: .monospaced))
+                .tracking(3)
+                .foregroundStyle(Color.primary)
+                .textSelection(.enabled)
+            Text("在手机上输入这 6 位配对码")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button {
+                    showQR = true
+                    showDetails = false
+                } label: {
+                    Label("显示二维码", systemImage: "qrcode")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                Button("换一组", action: rotateCode)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.top, 3)
+            Text("或用地址 \(state.legacyPairingAddress)")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func qrPanel(available: CGFloat) -> some View {
+        // 说明文字 + 返回链接约占 56 pt，剩下的都给二维码。
+        let size = max(88, min(168, available - 58))
+        return VStack(spacing: 8) {
+            if let qrImage {
+                Image(nsImage: qrImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: size, height: size)
+                    .padding(8)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(width: size, height: size)
+                    .overlay(Text("二维码不可用").font(.system(size: 11)).foregroundStyle(.secondary))
+            }
+            Text("用手机相机扫一扫，或手动输入配对码")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("返回配对码") { showQR = false }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(accent)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var pairingCodeText: String {
+        let code = state.pairingCode
+        return code.contains("-") ? "······" : code
+    }
+
+    // MARK: 底部
 
     private var footer: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text(state.snapshot.connected ? "手机 已连接" : "手机 未连接")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(state.snapshot.backend == "B" ? "B · 输入法" : "A · 本地")
-                    .font(.system(size: 10, weight: .medium))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 34)
-            HStack {
-                Button("设置…") {
-                    openWindow(id: "settings")
-                    NSApp.activate(ignoringOtherApps: true)
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(state.snapshot.connected ? VRDesign.success : Color.secondary.opacity(0.6))
+                        .frame(width: 6, height: 6)
+                    Text(state.snapshot.connected ? "手机 已连接" : "手机 未连接")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button("退出") { state.quit() }
+                Spacer(minLength: 8)
+                backendMenu
             }
-            .buttonStyle(.link)
-            .padding(.horizontal, 16)
-            .frame(height: 38)
+            .padding(.horizontal, 14)
+            .frame(height: 30)
+            Divider().overlay(Color.primary.opacity(0.08))
+            HStack {
+                Button("设置…", action: openSettings)
+                    .foregroundStyle(accent)
+                Spacer()
+                Button("退出") { showQuitConfirm = true }
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
         }
     }
 
-    private var statusText: String {
+    private var backendMenu: some View {
+        Menu {
+            Button("A · 本地识别") { state.setBackend("A") }
+            Button("B · 输入法") { state.setBackend("B") }
+                .disabled(!backendBAvailable)
+        } label: {
+            HStack(spacing: 4) {
+                Text(backendLabel).font(.system(size: 10, weight: .medium))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 7, weight: .semibold))
+            }
+            .foregroundStyle(Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(backendBAvailable ? "切换识别后端" : "未安装虚拟声卡，后端 B 不可用")
+    }
+
+    private var backendLabel: String {
+        state.snapshot.backend == "B" ? "B · 输入法" : "A · 本地"
+    }
+
+    private var backendBAvailable: Bool {
+        state.snapshot.virtualDevice != nil
+    }
+
+    // MARK: 状态文案
+
+    private var statusTitle: String {
         if state.modelLoading { return "模型加载中" }
-        if state.snapshot.connected { return "已连接 · \(state.snapshot.clientName ?? "")" }
-        if let error = state.lastError { return error }
+        if state.snapshot.model == "未加载" { return "模型未加载" }
+        if state.snapshot.connected { return "已连接" }
         return "未连接"
+    }
+
+    private var statusSubtitle: String? {
+        if state.modelLoading || state.snapshot.model == "未加载" { return nil }
+        guard state.snapshot.connected, let name = state.snapshot.clientName else { return nil }
+        return name
     }
 
     private var statusColor: Color {
         if state.modelLoading { return .orange }
-        return state.snapshot.connected ? .green : .secondary
+        if state.snapshot.model == "未加载" { return .orange }
+        return state.snapshot.connected ? VRDesign.success : Color.secondary.opacity(0.7)
+    }
+
+    // MARK: 辅助
+
+    private var toastOverlay: some View {
+        Group {
+            if let toast {
+                Text(toast)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.78), in: Capsule())
+                    .padding(.bottom, 72)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    private func openSettings() {
+        openWindow(id: "settings")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func copyText(_ text: String) {
+        state.copy(text)
+        showToast("已复制到剪贴板")
+    }
+
+    private func deleteRecent(_ index: Int) {
+        guard state.recent.indices.contains(index) else { return }
+        state.recent.remove(at: index)
+    }
+
+    private func rotateCode() {
+        state.rotatePairingCode()
+        if showQR {
+            state.beginPairing()
+            qrImage = state.qrImage(scale: 5)
+        }
+    }
+
+    private func showToast(_ message: String) {
+        toast = message
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if toast == message { toast = nil }
+        }
     }
 }
 
+/// 电平条。空闲时是 5 根等高 2 pt 的静线（仪表归零的样子，不是分隔线，
+/// 也不再是原来那种高低随机的灰柱）；收到音频后五根才随音量跳动。
 struct LevelBars: View {
     let level: Int
     let active: Bool
 
+    private let shape: [CGFloat] = [0.30, 0.58, 0.92, 0.58, 0.30]
+
     var body: some View {
         GeometryReader { geometry in
-            let widths: [CGFloat] = [0.10, 0.17, 0.24, 0.17, 0.10]
-            HStack(alignment: .center, spacing: 8) {
-                ForEach(0..<5, id: \.self) { index in
-                    let factor = widths[index] + CGFloat(level) / 100.0 * (1 - widths[index])
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(0..<shape.count, id: \.self) { index in
                     Capsule()
-                        .fill(active ? accent.opacity(0.75) : Color.secondary.opacity(0.18))
-                        .frame(height: max(2, geometry.size.height * factor))
+                        .fill(accent.opacity(active ? 0.85 : 0.22))
+                        .frame(width: 4, height: active ? max(3, geometry.size.height * factor(index)) : 2)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .animation(.easeOut(duration: 0.12), value: level)
         }
     }
+
+    private func factor(_ index: Int) -> CGFloat {
+        let boost = CGFloat(min(100, max(0, level))) / 100.0
+        return max(0.2, min(1, shape[index] * (0.45 + 0.8 * boost)))
+    }
 }
 
+/// 扫码配对面板。重排为：标题 → 二维码卡 → 配对码卡 → 地址卡 → 安全信息（折叠）→ 完成。
+/// 二维码与配对码是两个等价的入口，视觉权重一致，不再让 9pt 的指纹文字抢占注意力。
 struct PairingSheet: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var qr: NSImage?
+    @State private var copied: String?
 
     var body: some View {
-        VStack(spacing: 12) {
-            Text("扫码配对")
-                .font(.system(size: 15, weight: .semibold))
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(Color.primary.opacity(0.08))
+            ScrollView {
+                VStack(spacing: 16) {
+                    qrCard
+                    codeCard
+                    addressCard
+                    securityCard
+                }
+                .padding(20)
+            }
+            Divider().overlay(Color.primary.opacity(0.08))
+            footer
+        }
+        .frame(width: 400)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task {
+            state.beginPairing()
+            qr = state.qrImage()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accent)
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color.white)
+            }
+            .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("扫码配对")
+                    .font(.system(size: 14, weight: .semibold, design: .serif))
+                    .foregroundStyle(Color.primary)
+                Text("用手机相机扫一下就能连上这台 Mac")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    private var qrCard: some View {
+        VStack(spacing: 10) {
             if let qr {
                 Image(nsImage: qr)
                     .interpolation(.none)
                     .resizable()
-                    .frame(width: 230, height: 230)
+                    .frame(width: 216, height: 216)
+                    .padding(12)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    )
             } else {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.secondary.opacity(0.1))
-                    .frame(width: 230, height: 230)
-                    .overlay(Text("二维码不可用").foregroundStyle(.secondary))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(width: 240, height: 240)
+                    .overlay(Text("二维码不可用").font(.system(size: 12)).foregroundStyle(.secondary))
             }
-            VStack(spacing: 2) {
+            HStack(spacing: 5) {
+                Image(systemName: "clock")
+                    .font(.system(size: 10))
+                Text("二维码 120 秒内有效，只能登记一台手机")
+                    .font(.system(size: 11))
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var codeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("配对码")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Text(state.pairingCode)
+                    .font(.system(size: 24, weight: .semibold, design: .monospaced))
+                    .tracking(3)
+                    .foregroundStyle(Color.primary)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+                copyButton("复制") { state.copy(state.pairingCode) }
+            }
+        }
+        .padding(14)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var addressCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("局域网地址")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("旧版 App 用这个")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(state.pairingHosts, id: \.self) { address in
-                    Text(address)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(address)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        copyButton("复制") { state.copy(address) }
+                    }
                 }
             }
-            Text("证书指纹 \(state.tlsFingerprintDisplay)")
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
-                Text(state.pairingCode)
-                    .font(.system(size: 20, weight: .semibold, design: .monospaced))
-                Button("复制配对码") { state.copy(state.pairingCode) }
+        }
+        .padding(14)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var securityCard: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("证书指纹")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(state.tlsFingerprintDisplay)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("新版 App 扫码即可，二维码 120 秒内有效且只能登记一台手机。旧版 App 用 \(state.legacyPairingAddress) + 配对码（仅局域网）。")
-                .font(.system(size: 10))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
+        } label: {
+            Text("安全信息")
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button("关闭") { dismiss() }
+        }
+        .padding(14)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var footer: some View {
+        HStack {
+            if let copied {
+                Text(copied)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("完成") { dismiss() }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
         }
-        .padding(24)
-        .frame(width: 360)
-        .task {
-            state.beginPairing()
-            qr = state.qrImage()
+        .padding(.horizontal, 20)
+        .frame(height: 52)
+    }
+
+    private func copyButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title) {
+            action()
+            flashCopied()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    private func flashCopied() {
+        copied = "已复制"
+        Task {
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            if copied == "已复制" { copied = nil }
         }
     }
 }

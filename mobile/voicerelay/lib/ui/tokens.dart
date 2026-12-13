@@ -31,7 +31,7 @@ class VRTokens {
   static const Color screenBorder = Color(0xFF1F2937);
   static const Color screenRail = Color(0xFF374151);
   static const Color screenTextMuted = Color(0xFF9CA3AF);
-  static const Color screenTextSubtle = Color(0xFF6B7280);
+  static const Color screenTextSubtle = Color(0xFF7C8698);
   static const Color screenTextBright = Color(0xFFD1D5DB);
   static const Color screenAccent = Color(0xFF1F6FEB);
   static const Color danger = Color(0xFFF87171);

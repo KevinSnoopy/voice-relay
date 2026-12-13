@@ -156,7 +156,15 @@ class VoiceRelayClient {
 
   /// Live partial transcript pushed by the Mac while recording (opt-in).
   void Function(String text)? onPartial;
-  void Function(String app, String bundleId, String focus, bool editable)? onFrontApp;
+  void Function(
+    String app,
+    String bundleId,
+    String focus,
+    bool editable, {
+    String? reason,
+    int? fieldCount,
+    int? focusedIndex,
+  })? onFrontApp;
   void Function(String backend, String model)? onState;
   void Function()? onDisconnected;
   void Function(String message)? onError;
@@ -616,6 +624,9 @@ class VoiceRelayClient {
               json['bundleId'] as String? ?? '',
               json['focus'] as String? ?? '',
               json['editable'] as bool? ?? true,
+              reason: json['focusReason'] as String?,
+              fieldCount: (json['fieldCount'] as num?)?.toInt(),
+              focusedIndex: (json['focusedIndex'] as num?)?.toInt(),
             );
             break;
           case MsgType.helloAck:

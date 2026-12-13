@@ -628,7 +628,7 @@ public final class RelayServer {
         snapshot.lastError = nil
         publish()
         log.event("auth_ok", ["mid": hello.mid, "session": client.sessionId])
-        sendState(to: client)
+        sendState(to: client, probeFields: true)
     }
 
     private func failAuthentication(_ client: Client, message: String) {
@@ -1131,31 +1131,31 @@ public final class RelayServer {
                 break
             }
             result = controller.switchApp(bundleId: bundleId)
-            if result.ok { sendState(to: client) }
+            sendStateSoon(to: client, after: 0.15, probeFields: true)
         case .nextApp:
             result = controller.switchToAdjacentApp(backwards: false)
-            if result.ok { sendStateSoon(to: client) }
+            sendStateSoon(to: client, probeFields: true)
         case .previousApp:
             result = controller.switchToAdjacentApp(backwards: true)
-            if result.ok { sendStateSoon(to: client) }
+            sendStateSoon(to: client, probeFields: true)
         case .nextWindow:
             result = controller.switchToNextWindow()
-            if result.ok { sendState(to: client) }
+            sendStateSoon(to: client, after: 0.15, probeFields: true)
         case .activateFocus:
             result = controller.activateInputCursor()
-            if result.ok { sendState(to: client) }
+            sendStateSoon(to: client, after: 0.15, probeFields: true)
         case .focusNext:
             result = controller.focusNext(backwards: false)
-            if result.ok { sendState(to: client) }
+            sendStateSoon(to: client, after: 0.15, probeFields: true)
         case .focusPrevious:
             result = controller.focusNext(backwards: true)
-            if result.ok { sendState(to: client) }
+            sendStateSoon(to: client, after: 0.15, probeFields: true)
         case .returnKey:
             result = controller.pressReturn()
-            if result.ok { sendState(to: client) }
+            if result.ok { sendStateSoon(to: client, after: 0.25) }
         case .shiftReturn:
             result = controller.shiftReturn()
-            if result.ok { sendState(to: client) }
+            if result.ok { sendStateSoon(to: client, after: 0.25) }
         case .backspace:
             result = controller.backspace(count: args.count ?? 1)
         case .switchBackend:
@@ -1292,8 +1292,8 @@ public final class RelayServer {
         sendJSON(LevelMessage(level: level), type: .level, to: client)
     }
 
-    private func sendState(to client: Client) {
-        let target = controller.focusTarget()
+    private func sendState(to client: Client, probeFields: Bool = false) {
+        let target = controller.focusTarget(probeFields: probeFields)
         let state = StateMessage(
             app: target.appName,
             bundleId: target.bundleId,
@@ -1302,15 +1302,19 @@ public final class RelayServer {
             connected: client.authed,
             port: snapshotSettings().port,
             focus: target.detail,
-            editable: target.editable
+            editable: target.editable,
+            focusReason: target.reason,
+            fieldCount: target.fieldCount,
+            focusedIndex: target.focusedIndex
         )
         sendJSON(state, type: .state, to: client)
     }
 
     /// ⌘Tab activation completes asynchronously; read the front app once it settles.
-    private func sendStateSoon(to client: Client, after delay: TimeInterval = 0.45) {
+    private func sendStateSoon(to client: Client, after delay: TimeInterval = 0.45, probeFields: Bool = false) {
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.sendState(to: client)
+            guard let self, client.authed else { return }
+            self.sendState(to: client, probeFields: probeFields)
         }
     }
 

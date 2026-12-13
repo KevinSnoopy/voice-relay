@@ -115,6 +115,40 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(RelayProtocol.screenPort(forControlPort: 70000), 65535)
     }
 
+    func testFocusStateRoundTripsOptionalReasonAndFieldPosition() throws {
+        let legacy = try JSONMessage.decode(StateMessage.self, from: Data("""
+        {"app":"Safari","bundleId":"com.apple.Safari","backend":"A","model":"已加载","connected":true,"port":8787,"editable":false}
+        """.utf8))
+        XCTAssertNil(legacy.focusReason)
+        XCTAssertNil(legacy.fieldCount)
+
+        let data = try JSONMessage.encode(StateMessage(
+            app: "Safari",
+            bundleId: "com.apple.Safari",
+            backend: "A",
+            model: "已加载",
+            connected: true,
+            port: 8787,
+            editable: false,
+            focusReason: "no_focus",
+            fieldCount: 3,
+            focusedIndex: 2
+        ))
+        let decoded = try JSONMessage.decode(StateMessage.self, from: data)
+        XCTAssertEqual(decoded.focusReason, "no_focus")
+        XCTAssertEqual(decoded.fieldCount, 3)
+        XCTAssertEqual(decoded.focusedIndex, 2)
+    }
+
+    func testSearchFieldUsesSameTextualRoleAsInjection() {
+        XCTAssertTrue(AXFocus.isTextualRole(kAXTextFieldRole))
+        XCTAssertTrue(AXFocus.isTextualRole(kAXTextAreaRole))
+        XCTAssertTrue(AXFocus.isTextualRole("AXSearchField"))
+        XCTAssertTrue(AXFocus.isTextualRole("AXComboBox"))
+        XCTAssertFalse(AXFocus.isTextualRole("AXButton"))
+        XCTAssertFalse(AXFocus.isTextualRole(nil))
+    }
+
     func testRequestCorrelationFieldsAreOptionalAndRoundTrip() throws {
         let legacyStop = try JSONMessage.decode(StreamStopMessage.self, from: Data("{\"n\":2}".utf8))
         XCTAssertNil(legacyStop.requestId)

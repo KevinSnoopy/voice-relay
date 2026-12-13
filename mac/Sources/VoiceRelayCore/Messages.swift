@@ -163,6 +163,12 @@ public struct StateMessage: Codable, Equatable {
     public var port: Int
     public var focus: String?
     public var editable: Bool?
+    /// no_accessibility / secure_input / no_app / no_focus / not_editable.
+    public var focusReason: String?
+    /// Present once a field probe completes; cached values are reused until focus/window changes or expiry.
+    public var fieldCount: Int?
+    /// 1-based position of the current focus within fieldCount, when known.
+    public var focusedIndex: Int?
 }
 
 public struct ErrorMessage: Codable, Equatable {
