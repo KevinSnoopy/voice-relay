@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voicerelay/protocol/client.dart';
 import 'package:voicerelay/protocol/wire.dart';
+import 'package:voicerelay/screen/screen_client.dart';
 import 'package:voicerelay/screen/screen_session_controller.dart';
 import 'package:voicerelay/state/app_state.dart';
 import 'package:voicerelay/ui/screen_viewer.dart';
@@ -438,6 +439,87 @@ void main() {
     await press.up();
     await tester.pump();
   });
+
+  group('触控模式', () {
+    Future<_FakeScreenClient> enableTouch(WidgetTester tester, {required bool control}) async {
+      final client = _FakeScreenClient(control: control);
+      await pumpPage(tester, session: _FakeSession(fakeClient: client));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('fullscreenAction_touch')));
+      await tester.pumpAndSettle();
+      return client;
+    }
+
+    testWidgets('Mac 未开启鼠标控制时不进入触控模式', (tester) async {
+      final client = await enableTouch(tester, control: false);
+
+      // 没有进入触控模式：点画面不会发任何鼠标事件。
+      await tester.tapAt(tester.getCenter(find.byType(ScreenFullscreenPage)));
+      await tester.pumpAndSettle();
+
+      expect(client.events, isEmpty);
+      expect(find.textContaining('允许手机控制鼠标'), findsOneWidget);
+    });
+
+    testWidgets('点按画面会把光标移到对应位置并点击', (tester) async {
+      final client = await enableTouch(tester, control: true);
+      client.events.clear();
+
+      await tester.tapAt(tester.getCenter(find.byType(ScreenFullscreenPage)));
+      // 单击要等双击判定的截止时间过去才回调，pumpAndSettle 不会推进这段等待。
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+
+      expect(client.events, ['click']);
+      expect(client.points.single.dx, closeTo(0.5, 0.02));
+      expect(client.points.single.dy, closeTo(0.5, 0.02));
+    });
+
+    testWidgets('拖动只移动光标，不点击', (tester) async {
+      final client = await enableTouch(tester, control: true);
+      client.events.clear();
+
+      final gesture = await tester.startGesture(tester.getCenter(find.byType(ScreenFullscreenPage)));
+      await tester.pump(const Duration(milliseconds: 20));
+      await gesture.moveBy(const Offset(60, 0));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(client.events, isNot(contains('click')));
+      expect(client.points, isNotEmpty);
+    });
+
+    testWidgets('长按是按住不放，抬起才松开', (tester) async {
+      final client = await enableTouch(tester, control: true);
+      client.events.clear();
+
+      final gesture = await tester.startGesture(tester.getCenter(find.byType(ScreenFullscreenPage)));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(client.events, contains('down'));
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(client.events, contains('up'));
+      expect(client.events, isNot(contains('click')));
+    });
+
+    testWidgets('关闭触控后点画面不再操作电脑', (tester) async {
+      final client = await enableTouch(tester, control: true);
+      client.events.clear();
+
+      await tester.tap(find.byKey(const Key('fullscreenAction_touch')));
+      await tester.pumpAndSettle();
+      client.events.clear();
+
+      await tester.tapAt(tester.getCenter(find.byType(ScreenFullscreenPage)));
+      await tester.pumpAndSettle();
+
+      expect(client.events, isEmpty);
+    });
+  });
 }
 
 class _Harness {
@@ -494,9 +576,18 @@ class _FakeAppState extends AppState {
 }
 
 class _FakeSession extends ScreenSessionController {
-  _FakeSession() : super(host: '127.0.0.1', port: 8788, code: '123456');
+  _FakeSession({this.fakeClient}) : super(host: '127.0.0.1', port: 8788, code: '123456');
+
+  /// 非空时全屏页能拿到一个"屏幕客户端"，触控模式才有对象可发。
+  final _FakeScreenClient? fakeClient;
 
   int stopCalls = 0;
+
+  @override
+  ScreenClient? get client => fakeClient;
+
+  @override
+  ScreenState? get state => fakeClient?.state;
 
   @override
   Future<void> stop() async {
@@ -507,5 +598,35 @@ class _FakeSession extends ScreenSessionController {
   void dispose() {
     // Avoid touching platform WebRTC resources in these widget tests.
     super.dispose();
+  }
+}
+
+/// 记录发往 Mac 的鼠标事件，不碰真实 socket。
+class _FakeScreenClient extends ScreenClient {
+  _FakeScreenClient({required bool control})
+      : super(host: '127.0.0.1', port: 8788, code: '123456') {
+    state = ScreenState(
+      state: 'live',
+      follow: true,
+      fps: 30,
+      control: control,
+      width: 1600,
+      height: 1000,
+    );
+  }
+
+  final List<String> events = <String>[];
+  final List<Offset> points = <Offset>[];
+
+  @override
+  void point(double x, double y) {
+    points.add(Offset(x, y));
+    events.add('point');
+  }
+
+  @override
+  void mouse({required String type, double dx = 0, double dy = 0, double? x, double? y}) {
+    if (x != null && y != null) points.add(Offset(x, y));
+    events.add(type);
   }
 }

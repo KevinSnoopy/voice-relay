@@ -344,11 +344,77 @@ final class ScreenPolicyTests: XCTestCase {
     }
 
     func testControlTypeValidation() {
-        for type in ["move", "click", "down", "up", "scroll"] {
+        for type in ["move", "click", "down", "up", "scroll", "point"] {
             XCTAssertTrue(ScreenSharePolicy.validControlType(type))
         }
         XCTAssertFalse(ScreenSharePolicy.validControlType("key"))
         XCTAssertFalse(ScreenSharePolicy.validControlType(""))
+    }
+
+    func testContentPointUndoesScaleAndCentering() {
+        // 内容 1000x800 点，画面 1000x800 像素：1:1，四角就是内容的角。
+        let corner = ScreenSharePolicy.contentPoint(
+            normalizedX: 0, normalizedY: 0,
+            contentWidth: 1000, contentHeight: 800,
+            imageWidth: 1000, imageHeight: 800
+        )
+        XCTAssertEqual(corner.x, 0, accuracy: 0.001)
+        XCTAssertEqual(corner.y, 0, accuracy: 0.001)
+
+        let middle = ScreenSharePolicy.contentPoint(
+            normalizedX: 0.5, normalizedY: 0.5,
+            contentWidth: 1000, contentHeight: 800,
+            imageWidth: 1000, imageHeight: 800
+        )
+        XCTAssertEqual(middle.x, 500, accuracy: 0.001)
+        XCTAssertEqual(middle.y, 400, accuracy: 0.001)
+    }
+
+    func testContentPointHandlesLetterboxedContent() {
+        // 内容 1600x1000（宽比 1.6）放进 1600x1000 的画面：比例相同，无黑边。
+        let exact = ScreenSharePolicy.contentPoint(
+            normalizedX: 1, normalizedY: 1,
+            contentWidth: 1600, contentHeight: 1000,
+            imageWidth: 1600, imageHeight: 1000
+        )
+        XCTAssertEqual(exact.x, 1600, accuracy: 0.001)
+        XCTAssertEqual(exact.y, 1000, accuracy: 0.001)
+
+        // 内容 1000x1000 放进 1600x1000：缩放到 1000x1000，左右各留 300 像素黑边。
+        // 点画面正中应当落在内容正中，而不是内容中心偏左。
+        let centered = ScreenSharePolicy.contentPoint(
+            normalizedX: 0.5, normalizedY: 0.5,
+            contentWidth: 1000, contentHeight: 1000,
+            imageWidth: 1600, imageHeight: 1000
+        )
+        XCTAssertEqual(centered.x, 500, accuracy: 0.001)
+        XCTAssertEqual(centered.y, 500, accuracy: 0.001)
+
+        // 画面最左边落在黑边上，对应内容左侧之外（负值说明有偏移量）。
+        let leftEdge = ScreenSharePolicy.contentPoint(
+            normalizedX: 0, normalizedY: 0.5,
+            contentWidth: 1000, contentHeight: 1000,
+            imageWidth: 1600, imageHeight: 1000
+        )
+        XCTAssertEqual(leftEdge.x, -300, accuracy: 0.001)
+    }
+
+    func testContentPointClampsOutOfRangeInput() {
+        let beyond = ScreenSharePolicy.contentPoint(
+            normalizedX: 1.8, normalizedY: -0.4,
+            contentWidth: 1000, contentHeight: 800,
+            imageWidth: 1000, imageHeight: 800
+        )
+        XCTAssertEqual(beyond.x, 1000, accuracy: 0.001)
+        XCTAssertEqual(beyond.y, 0, accuracy: 0.001)
+
+        let invalid = ScreenSharePolicy.contentPoint(
+            normalizedX: .nan, normalizedY: .infinity,
+            contentWidth: 0, contentHeight: 0,
+            imageWidth: 0, imageHeight: 0
+        )
+        XCTAssertEqual(invalid.x, 0, accuracy: 0.001)
+        XCTAssertEqual(invalid.y, 0, accuracy: 0.001)
     }
 
     func testControlEventBudget() {

@@ -34,6 +34,9 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
     private var stream: SCStream?
     private var output: ScreenCaptureOutput?
     private var currentWindow: SCWindow?
+    /// Captured content geometry in points, as reported by the content filter.
+    /// Used to map a tap on the phone back to a screen position.
+    private var captureContentRect: CGRect?
     private var follow = true
     private var width = 1600
     private var height = 1000
@@ -46,6 +49,10 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
     private var controlBudget = ControlEventBudget()
 
     var preferences: () -> ScreenSharePreferences = { ScreenSharePreferences() }
+
+    /// Diagnostic events (capture geometry, failures). Wired by the server so
+    /// the session does not have to know about the logging implementation.
+    var log: ((String, [String: Any]) -> Void)?
 
     var send: (([String: Any]) -> Void)?
     var onActiveChange: ((Bool) -> Void)?
@@ -209,6 +216,7 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         stream = nil
         output = nil
         currentWindow = nil
+        captureContentRect = nil
         liveSince = nil
         userPaused = false
         privacyPaused = false
@@ -284,6 +292,13 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         self.output = output
         self.stream = stream
         self.currentWindow = window
+        self.captureContentRect = filter.contentRect
+        log?("screen_capture_started", [
+            "window": Int(window.windowID),
+            "content_rect": NSStringFromRect(filter.contentRect),
+            "window_frame": NSStringFromRect(window.frame),
+            "point_pixel_scale": Double(filter.pointPixelScale),
+        ])
         liveSince = Date()
         onActiveChange?(true)
         applyPauseState()
@@ -345,12 +360,58 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         let dy = ScreenSharePolicy.clampPointerDelta((object["dy"] as? NSNumber)?.doubleValue ?? 0)
         switch type {
         case "move": moveMouse(dx: dx, dy: dy)
-        case "click": clickMouse()
+        case "click": clickMouse(
+            normalizedX: (object["x"] as? NSNumber)?.doubleValue,
+            normalizedY: (object["y"] as? NSNumber)?.doubleValue
+        )
         case "down": mouseButton(down: true)
         case "up": mouseButton(down: false)
         case "scroll": scrollMouse(dx: dx, dy: dy)
+        case "point":
+            let x = (object["x"] as? NSNumber)?.doubleValue ?? 0
+            let y = (object["y"] as? NSNumber)?.doubleValue ?? 0
+            moveMouseTo(normalizedX: x, normalizedY: y)
         default: break
         }
+    }
+
+    /// Absolute pointing: a tap on the mirrored window aims the Mac cursor at
+    /// that spot instead of nudging it by a delta.
+    ///
+    /// The phone sends a position normalized to the video; the content filter
+    /// tells us how the captured content sits inside that frame, so the point
+    /// is resolved against the shared window's own frame.
+    private func moveMouseTo(normalizedX: Double, normalizedY: Double) {
+        guard let content = captureContentRect, let window = currentWindow else { return }
+        // 过滤器偶尔给出空矩形，这时退回窗口自身的尺寸。
+        let contentSize = (content.size.width > 0 && content.size.height > 0)
+            ? content.size
+            : window.frame.size
+        let local = ScreenSharePolicy.contentPoint(
+            normalizedX: normalizedX,
+            normalizedY: normalizedY,
+            contentWidth: Double(contentSize.width),
+            contentHeight: Double(contentSize.height),
+            imageWidth: Double(width),
+            imageHeight: Double(height)
+        )
+        // The window filter captures desktop-independently, so the content
+        // rect is expressed in the window's own coordinates; the window frame
+        // origin is therefore the anchor. When the system reports the rect in
+        // screen coordinates the two coincide and the result is the same.
+        let anchor = window.frame.origin
+        var point = CGPoint(x: anchor.x + CGFloat(local.x), y: anchor.y + CGFloat(local.y))
+        let bounds = displayUnion()
+        point.x = min(max(point.x, bounds.minX), bounds.maxX - 1)
+        point.y = min(max(point.y, bounds.minY), bounds.maxY - 1)
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let event = CGEvent(
+                mouseEventSource: source,
+                mouseType: .mouseMoved,
+                mouseCursorPosition: point,
+                mouseButton: .left
+              ) else { return }
+        event.post(tap: .cghidEventTap)
     }
 
     private func pointerLocation() -> CGPoint {
@@ -399,7 +460,12 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         event.post(tap: .cghidEventTap)
     }
 
-    private func clickMouse() {
+    private func clickMouse(normalizedX: Double? = nil, normalizedY: Double? = nil) {
+        // 带坐标时先落到目标位置再点：挪和点合成一个事件，
+        // 免得光标位置还没更新就把点击发到旧位置。
+        if let normalizedX, let normalizedY {
+            moveMouseTo(normalizedX: normalizedX, normalizedY: normalizedY)
+        }
         mouseButton(down: true)
         mouseButton(down: false)
     }

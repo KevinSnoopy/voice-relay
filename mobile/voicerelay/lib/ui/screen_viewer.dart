@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import 'focus_status.dart';
 import 'screen_floating_controls.dart';
 import 'screen_focus_gestures.dart';
+import 'screen_point_mapper.dart';
 import 'tokens.dart';
 
 /// 深色弹出菜单里的文字样式。菜单底色是 [VRTokens.screenSurface]，
@@ -55,6 +56,8 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
 
   bool _showChrome = true;
   bool _stopping = false;
+  /// 触控模式：画面上的点按/拖动直接作用到 Mac 的光标。
+  bool _touchMode = false;
   Timer? _hideTimer;
   Timer? _feedbackTimer;
   String? _feedback;
@@ -63,6 +66,16 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
   Phase? _lastPhase;
   String? _lastError;
   DateTime? _lastReturnAt;
+
+  // 触控手势状态：只用第一根手指驱动，长按进入「按住」模式。
+  int? _touchPointer;
+  Offset? _touchStart;
+  Offset? _tapPosition;
+  Timer? _touchHoldTimer;
+  bool _touchHolding = false;
+  bool _touchDragging = false;
+  // 落下第二根手指：手势交给双指（切换输入框），别再挪光标。
+  bool _touchMultiFinger = false;
 
   int? _voicePointer;
   Timer? _longPressTimer;
@@ -162,7 +175,9 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 4), () {
       if (!mounted) return;
-      if (_mustKeepChrome) {
+      if (_mustKeepChrome || _touchMode) {
+        // 触控模式下顶栏常驻：单击画面已经用来操作电脑，
+        // 自动隐藏会让「停止共享」这类按钮摸不到。
         _scheduleHide();
         return;
       }
@@ -329,6 +344,137 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
     _showFeedback('按钮位置已复位');
   }
 
+  // MARK: - 触控模式（点画面即操作 Mac）
+
+  /// 切换触控模式。Mac 端没开「允许手机控制鼠标」时不进，
+  /// 否则点了没反应会让人以为坏了。
+  void _toggleTouch() {
+    final client = _session.client;
+    if (client == null) {
+      _showFeedback('屏幕会话还没连上', error: true);
+      return;
+    }
+    if (!(_session.state?.control ?? false)) {
+      _showFeedback('Mac 未开启「允许手机控制鼠标」，先到 Mac 端设置里打开', error: true);
+      return;
+    }
+    setState(() => _touchMode = !_touchMode);
+    _showFeedback(_touchMode ? '触控已开启：点画面即操作电脑' : '触控已关闭');
+    if (_touchMode) {
+      // 触控模式下顶栏常驻：单击画面已经用来操作电脑，
+      // 自动隐藏会让「停止共享」这类按钮摸不到。
+      _hideTimer?.cancel();
+    } else {
+      _scheduleHide();
+    }
+  }
+
+  /// 视口坐标 → 视频归一化坐标；点在黑边上返回 null。
+  Offset? _toVideoNormalized(Offset viewportPoint) {
+    final aspect = _session.state?.aspect ?? 0;
+    if (aspect <= 0) return null;
+    return VideoPointMapper.toNormalized(
+      viewportPoint: viewportPoint,
+      viewportSize: MediaQuery.sizeOf(context),
+      videoAspect: aspect,
+      transform: _zoom.value,
+    );
+  }
+
+  void _sendTouchPoint(Offset viewportPoint) {
+    final client = _session.client;
+    if (client == null) return;
+    final normalized = _toVideoNormalized(viewportPoint);
+    if (normalized == null) return;
+    client.point(normalized.dx, normalized.dy);
+  }
+
+  void _sendTouch(String type) {
+    _session.client?.mouse(type: type);
+  }
+
+  void _onTouchDown(PointerDownEvent event) {
+    if (_touchPointer != null) {
+      // 第二根手指：双指手势（切换输入框）优先，触控让位，
+      // 否则滑动切输入框时光标会在画面上乱窜。
+      _touchHoldTimer?.cancel();
+      _touchMultiFinger = true;
+      return;
+    }
+    _touchPointer = event.pointer;
+    _touchStart = event.position;
+    _touchHolding = false;
+    _touchDragging = false;
+    _touchMultiFinger = false;
+    _touchHoldTimer?.cancel();
+    _touchHoldTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || _touchPointer == null || _touchDragging || _touchMultiFinger) return;
+      // 长按 = 按住不放，之后移动就是在 Mac 上拖选。
+      _touchHolding = true;
+      _sendTouchPoint(event.position);
+      _sendTouch('down');
+      HapticFeedback.mediumImpact();
+    });
+  }
+
+  void _onTouchMove(PointerMoveEvent event) {
+    if (event.pointer != _touchPointer || _touchMultiFinger) return;
+    final start = _touchStart;
+    if (start == null) return;
+    if (_touchHolding) {
+      _sendTouchPoint(event.position);
+      return;
+    }
+    if (_touchDragging) {
+      _sendTouchPoint(event.position);
+      return;
+    }
+    if ((event.position - start).distance > 12) {
+      // 拖动 = 只移动光标，不按鼠标键。
+      _touchDragging = true;
+      _touchHoldTimer?.cancel();
+      _sendTouchPoint(event.position);
+    }
+  }
+
+  void _onTouchUp(PointerUpEvent event) {
+    if (event.pointer != _touchPointer) return;
+    _touchHoldTimer?.cancel();
+    if (_touchHolding) {
+      _sendTouch('up');
+    }
+    _touchPointer = null;
+    _touchStart = null;
+    _touchHolding = false;
+    _touchDragging = false;
+    _touchMultiFinger = false;
+  }
+
+  void _onTouchCancel(PointerCancelEvent event) {
+    if (event.pointer != _touchPointer) return;
+    _touchHoldTimer?.cancel();
+    if (_touchHolding) {
+      _sendTouch('up');
+    }
+    _touchPointer = null;
+    _touchStart = null;
+    _touchHolding = false;
+    _touchDragging = false;
+    _touchMultiFinger = false;
+  }
+
+  /// 轻点画面 = 移动光标并点击。挪和点合成一条消息，
+  /// 免得 Mac 还没把光标挪过去就点了旧位置。
+  void _onTouchTap() {
+    final position = _tapPosition;
+    if (position == null) return;
+    final client = _session.client;
+    if (client == null) return;
+    final normalized = _toVideoNormalized(position);
+    if (normalized == null) return;
+    client.mouse(type: 'click', x: normalized.dx, y: normalized.dy);
+  }
+
   Future<void> _exit() async {
     if (_app.recordingStarting || _app.phase == Phase.listening) {
       _cancelRecording = true;
@@ -416,6 +562,7 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
     _hideTimer?.cancel();
     _feedbackTimer?.cancel();
     _longPressTimer?.cancel();
+    _touchHoldTimer?.cancel();
     _app.removeListener(_onAppState);
     if (_app.phase == Phase.listening) {
       unawaited(_app.stopRecording(cancel: true));
@@ -488,14 +635,26 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
   Widget _buildVideo() {
     final renderer = _session.renderer;
     return Listener(
-      onPointerDown: (event) =>
-          _focusGestures.pointerDown(event.pointer, event.localPosition, timeStamp: event.timeStamp),
-      onPointerMove: (event) => _focusGestures.pointerMove(event.pointer, event.localPosition),
-      onPointerUp: (event) => _focusGestures.pointerUp(event.pointer, timeStamp: event.timeStamp),
-      onPointerCancel: (event) => _focusGestures.pointerCancel(event.pointer),
+      onPointerDown: (event) {
+        _focusGestures.pointerDown(event.pointer, event.localPosition, timeStamp: event.timeStamp);
+        if (_touchMode) _onTouchDown(event);
+      },
+      onPointerMove: (event) {
+        _focusGestures.pointerMove(event.pointer, event.localPosition);
+        if (_touchMode) _onTouchMove(event);
+      },
+      onPointerUp: (event) {
+        _focusGestures.pointerUp(event.pointer, timeStamp: event.timeStamp);
+        if (_touchMode) _onTouchUp(event);
+      },
+      onPointerCancel: (event) {
+        _focusGestures.pointerCancel(event.pointer);
+        if (_touchMode) _onTouchCancel(event);
+      },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: _toggleChrome,
+        onTapDown: (details) => _tapPosition = details.localPosition,
+        onTap: _touchMode ? _onTouchTap : _toggleChrome,
         onDoubleTap: () {
           final zoomed = _zoom.value.getMaxScaleOnAxis() > 1.2;
           _zoom.value = zoomed
@@ -556,6 +715,8 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
             onPause: () => client == null ? null : (paused ? client.resume() : client.pause()),
             onReset: _resetFloatingControls,
             onStop: _stopping ? null : _stopSharing,
+            touchEnabled: _touchMode,
+            onToggleTouch: _toggleTouch,
             onMoreSelected: (value) {
               if (value == 'follow') client?.setFollow(!follow);
               if (value == 'windows') _openWindows();
@@ -567,6 +728,7 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
                 }
               }
               if (value == 'reset') _resetFloatingControls();
+              if (value == 'touch') _toggleTouch();
               _wakeChrome();
             },
           ),
@@ -826,6 +988,8 @@ class _ActionGroup extends StatelessWidget {
     required this.onReset,
     required this.onStop,
     required this.onMoreSelected,
+    this.touchEnabled = false,
+    this.onToggleTouch,
   });
 
   final bool wide;
@@ -838,6 +1002,8 @@ class _ActionGroup extends StatelessWidget {
   final VoidCallback onReset;
   final VoidCallback? onStop;
   final ValueChanged<String> onMoreSelected;
+  final bool touchEnabled;
+  final VoidCallback? onToggleTouch;
 
   @override
   Widget build(BuildContext context) {
@@ -875,6 +1041,14 @@ class _ActionGroup extends StatelessWidget {
         icon: Icons.restart_alt_rounded,
         color: Colors.white,
         onPressed: onReset,
+      ),
+      _ChromeAction(
+        id: 'touch',
+        label: touchEnabled ? '关闭触控' : '开启触控',
+        tooltip: touchEnabled ? '关闭触控：点画面不再操作电脑' : '开启触控：点画面直接操作电脑',
+        icon: touchEnabled ? Icons.touch_app_rounded : Icons.touch_app_outlined,
+        color: touchEnabled ? VRTokens.emerald : Colors.white,
+        onPressed: onToggleTouch,
       ),
     ];
 

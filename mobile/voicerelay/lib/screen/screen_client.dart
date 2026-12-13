@@ -60,6 +60,8 @@ class ScreenState {
     this.error,
     this.reason,
     this.control = false,
+    this.width = 0,
+    this.height = 0,
   });
 
   final String state;
@@ -86,7 +88,18 @@ class ScreenState {
         error: json['message'] as String?,
         reason: json['reason'] as String?,
         control: json['control'] as bool? ?? false,
+        width: (json['width'] as num?)?.toInt() ?? 0,
+        height: (json['height'] as num?)?.toInt() ?? 0,
       );
+
+  /// 视频宽度（像素）。Mac 端推的编码尺寸，用来算画面比例。
+  final int width;
+
+  /// 视频高度（像素）。
+  final int height;
+
+  /// 视频宽高比；Mac 没给尺寸时返回 0，调用方需要自己兜底。
+  double get aspect => (width > 0 && height > 0) ? width / height : 0;
 }
 
 /// Dedicated newline-JSON screen channel on Mac's port+1, plus a WebRTC video track.
@@ -274,8 +287,29 @@ class ScreenClient extends ChangeNotifier {
   /// Cross-device clipboard-like convenience: touchpad events for the Mac.
   /// Only honored when the Mac setting "允许手机控制鼠标" is on and a live
   /// screen session exists.
-  void mouse({required String type, double dx = 0, double dy = 0}) {
-    _send(<String, dynamic>{'op': 'mouse', 'type': type, 'dx': dx, 'dy': dy});
+  ///
+  /// [x] and [y] are optional normalized coordinates (0..1) inside the
+  /// shared window; passing them makes the Mac aim there before acting.
+  void mouse({
+    required String type,
+    double dx = 0,
+    double dy = 0,
+    double? x,
+    double? y,
+  }) {
+    final payload = <String, dynamic>{'op': 'mouse', 'type': type, 'dx': dx, 'dy': dy};
+    if (x != null && y != null) {
+      payload['x'] = x;
+      payload['y'] = y;
+    }
+    _send(payload);
+  }
+
+  /// Absolute pointing: move the Mac cursor to a spot inside the shared
+  /// window. [x] and [y] are normalized to the video (0..1), so the Mac can
+  /// resolve them against the window it is sharing.
+  void point(double x, double y) {
+    _send(<String, dynamic>{'op': 'mouse', 'type': 'point', 'x': x, 'y': y});
   }
 
   Future<void> stop() async {

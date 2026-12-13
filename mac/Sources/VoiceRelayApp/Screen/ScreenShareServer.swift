@@ -265,6 +265,7 @@ final class ScreenShareServer {
             client.session = session
             session.preferences = preferences
             session.send = { [weak client] payload in client?.send(payload) }
+            session.log = { [weak self] name, fields in self?.log.event(name, fields) }
             session.onActiveChange = { [weak self] active in
                 self?.onActiveChange?(active)
             }
