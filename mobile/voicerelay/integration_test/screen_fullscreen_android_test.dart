@@ -142,6 +142,54 @@ void main() {
     // 但成功时不得冒出反馈气泡。
     expect(find.text('ok'), findsNothing);
   });
+
+  testWidgets('横屏下顶栏与状态胶囊不重叠', (tester) async {
+    // 模拟真实横屏尺寸（iPhone 14 横屏逻辑像素 852×393）。
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(2556, 1179);
+    addTearDown(tester.view.reset);
+
+    final session = _FakeSession(
+      overrideState: ScreenState(state: 'paused', follow: true, fps: 30),
+    );
+    await pumpFullscreen(tester, session: session);
+
+    final pill = tester.getRect(find.text('画面已暂停'));
+    final topBar = tester.getRect(find.byKey(const Key('fullscreenTopBar')));
+
+    expect(pill.top, greaterThanOrEqualTo(topBar.bottom));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横屏下悬浮控件落在安全区内，不被刘海与圆角切到', (tester) async {
+    // 模拟真实横屏尺寸 + 左侧刘海安全区。
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(2556, 1179);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(padding: EdgeInsets.only(left: 47, bottom: 21)),
+          child: ScreenFullscreenPage(
+            session: _FakeSession(),
+            appState: _FakeAppState(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final voice = tester.getRect(find.byKey(const Key('fullscreenVoiceButton')));
+    final focus = tester.getRect(find.byKey(const Key('focusNextButton')));
+
+    // 两个悬浮控件都必须整块落在安全区内。
+    expect(voice.left, greaterThanOrEqualTo(47));
+    expect(voice.bottom, lessThanOrEqualTo(393 - 21));
+    expect(focus.left, greaterThanOrEqualTo(47));
+    expect(focus.bottom, lessThanOrEqualTo(393 - 21));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _Harness {

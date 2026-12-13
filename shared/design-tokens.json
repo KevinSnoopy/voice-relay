@@ -29,6 +29,10 @@
     "danger": "#F87171",
     "amber": "#FBBF24",
     "emerald": "#34D399",
+    "emeraldDeep": "#0F9F76",
+    "screenScrim": "#E6111827",
+    "screenScrimActive": "#F2111827",
+    "screenHairline": "#24FFFFFF",
     "recordDeep": "#E11D48",
     "warningText": "#92400E",
     "warningLabel": "#B45309",
@@ -55,5 +59,10 @@
     "section": 14,
     "body": 14,
     "caption": 11
+  },
+  "motion": {
+    "fast": 140,
+    "base": 200,
+    "slow": 320
   }
 }

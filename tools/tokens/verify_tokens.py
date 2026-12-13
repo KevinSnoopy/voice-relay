@@ -46,9 +46,13 @@ for key in [
     "screenTextSubtle",
     "screenTextBright",
     "screenAccent",
+    "screenScrim",
+    "screenScrimActive",
+    "screenHairline",
     "danger",
     "amber",
     "emerald",
+    "emeraldDeep",
     "recordDeep",
     "recordLight",
     "warningText",
@@ -120,10 +124,15 @@ for json_key, dart_key in [
     if not swift_match or float(swift_match.group(1)) != expected:
         errors.append(f"swift {swift_key} mismatch")
 
+for json_key, dart_key in [("fast", "motionFast"), ("base", "motionBase"), ("slow", "motionSlow")]:
+    expected = TOKENS["motion"][json_key]
+    dart_match = re.search(rf"{dart_key}\s*=\s*Duration\(milliseconds:\s*([0-9]+)\)", DARTS)
+    if not dart_match or int(dart_match.group(1)) != expected:
+        errors.append(f"dart {dart_key} mismatch")
+
 if errors:
     print("design token drift:")
     for error in errors:
         print(" -", error)
     sys.exit(1)
-
 print("design tokens in sync: json <-> dart <-> swift")

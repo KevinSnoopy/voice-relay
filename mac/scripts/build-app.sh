@@ -83,7 +83,10 @@ fi
 if [ -n "$IDENTITY" ]; then
   echo "==> codesign: $IDENTITY"
   codesign --force --deep --sign "$IDENTITY" "$APP"
-  if ! codesign -dv --verbose=2 "$APP" 2>&1 | grep -q '^Authority='; then
+  # 不要把 codesign 直接接进 `| grep -q`：grep 命中即退出会让 codesign 收到
+  # SIGPIPE，pipefail 下整条管道返回 141，正常签名会被误判成 ad-hoc。
+  SIGN_INFO="$(codesign -dv --verbose=2 "$APP" 2>&1 || true)"
+  if ! grep -q '^Authority=' <<<"$SIGN_INFO"; then
     echo "error: app is ad-hoc signed; TCC grants will not persist" >&2
     exit 1
   fi

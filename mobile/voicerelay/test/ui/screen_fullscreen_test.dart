@@ -10,6 +10,8 @@ import 'package:voicerelay/ui/screen_viewer.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  final List<MethodCall> platformCalls = <MethodCall>[];
+
   setUpAll(() {
     const recordChannel = MethodChannel('com.llfbandit.record/messages');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -17,6 +19,17 @@ void main() {
     const permissionChannel = MethodChannel('baseflow.com/flutter_permission_handler');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(permissionChannel, (call) async => <int, int>{});
+    // 记录系统方向请求，用来验证全屏页锁定横屏、退出恢复竖屏。
+    // 测试环境里的平台通道走 JSON 编码，所以用 JSONMethodCodec 解。
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/platform', (ByteData? message) async {
+      try {
+        platformCalls.add(const JSONMethodCodec().decodeMethodCall(message));
+      } catch (_) {
+        // 无法解码的系统调用与本用例无关。
+      }
+      return null;
+    });
   });
 
   Future<_Harness> pumpPage(WidgetTester tester, {_FakeAppState? app, _FakeSession? session}) async {
@@ -283,6 +296,147 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('切换窗口'), findsOneWidget);
+  });
+
+  testWidgets('the fullscreen viewer locks the device to landscape', (tester) async {
+    platformCalls.clear();
+
+    await pumpPage(tester);
+    await tester.pump();
+
+    final request = platformCalls.firstWhere(
+      (call) => call.method == 'SystemChrome.setPreferredOrientations',
+    );
+    final orientations = (request.arguments as List<dynamic>).cast<String>();
+    expect(orientations, contains('DeviceOrientation.landscapeLeft'));
+    expect(orientations, contains('DeviceOrientation.landscapeRight'));
+    expect(orientations, isNot(contains('DeviceOrientation.portraitUp')));
+  });
+
+  testWidgets('leaving the fullscreen viewer restores portrait', (tester) async {
+    platformCalls.clear();
+    await pumpPage(tester);
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('fullscreenBack')));
+    await tester.pumpAndSettle();
+    await tester.pump();
+
+    final restore = platformCalls.lastWhere(
+      (call) => call.method == 'SystemChrome.setPreferredOrientations',
+    );
+    final orientations = (restore.arguments as List<dynamic>).cast<String>();
+    expect(orientations, contains('DeviceOrientation.portraitUp'));
+  });
+
+  testWidgets('the voice button can be dragged to a new spot without sending Enter', (tester) async {
+    final harness = await pumpPage(tester);
+
+    final voice = find.byKey(const Key('fullscreenVoiceButton'));
+    final before = tester.getRect(voice);
+
+    final gesture = await tester.startGesture(before.center);
+    await tester.pump(const Duration(milliseconds: 20));
+    await gesture.moveBy(const Offset(-180, -60));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    final after = tester.getRect(voice);
+    expect(after.left, lessThan(before.left - 100));
+    expect(after.top, lessThan(before.top));
+    // 拖动不是轻点：不能顺带发出回车。
+    expect(harness.state.commands, isEmpty);
+    expect(harness.state.startCalls, 0);
+  });
+
+  testWidgets('the focus dock can be dragged', (tester) async {
+    await pumpPage(tester);
+
+    final dock = find.byKey(const Key('focusNextButton'));
+    final before = tester.getRect(dock);
+
+    final gesture = await tester.startGesture(before.center);
+    await tester.pump(const Duration(milliseconds: 20));
+    await gesture.moveBy(const Offset(120, -40));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    final after = tester.getRect(dock);
+    expect(after.left, greaterThan(before.left + 60));
+  });
+
+  testWidgets('dragged controls stay inside the viewport', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(844, 390);
+    addTearDown(tester.view.reset);
+
+    await pumpPage(tester);
+    await tester.pump();
+
+    final voice = find.byKey(const Key('fullscreenVoiceButton'));
+    final gesture = await tester.startGesture(tester.getCenter(voice));
+    await tester.pump(const Duration(milliseconds: 20));
+    await gesture.moveBy(const Offset(600, 600));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+    final after = tester.getRect(voice);
+    expect(after.right, lessThanOrEqualTo(size.width));
+    expect(after.bottom, lessThanOrEqualTo(size.height));
+    expect(after.left, greaterThanOrEqualTo(0));
+    expect(after.top, greaterThanOrEqualTo(0));
+  });
+
+  testWidgets('the reset button puts the floating controls back in place', (tester) async {
+    await pumpPage(tester);
+
+    final voice = find.byKey(const Key('fullscreenVoiceButton'));
+    final before = tester.getRect(voice);
+
+    final gesture = await tester.startGesture(before.center);
+    await tester.pump(const Duration(milliseconds: 20));
+    await gesture.moveBy(const Offset(-180, -60));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    expect(tester.getRect(voice).left, lessThan(before.left - 100));
+
+    await tester.tap(find.byKey(const Key('fullscreenAction_reset')));
+    await tester.pumpAndSettle();
+
+    final after = tester.getRect(voice);
+    expect(after.left, closeTo(before.left, 1));
+    expect(after.top, closeTo(before.top, 1));
+  });
+
+  testWidgets('the voice button cannot be dragged while recording', (tester) async {
+    await pumpPage(tester);
+
+    final voice = find.byKey(const Key('fullscreenVoiceButton'));
+    final before = tester.getCenter(voice);
+
+    // 先长按进入录音。
+    final press = await tester.startGesture(before);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+
+    // 录音中上滑是"取消本次输入"，不是拖动。
+    final drag = await tester.startGesture(before);
+    await tester.pump(const Duration(milliseconds: 20));
+    await drag.moveBy(const Offset(0, -120));
+    await tester.pump();
+    await drag.up();
+    await tester.pump();
+
+    expect(tester.getCenter(voice).dy, closeTo(before.dy, 1));
+
+    await press.up();
+    await tester.pump();
   });
 }
 

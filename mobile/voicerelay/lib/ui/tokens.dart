@@ -37,6 +37,18 @@ class VRTokens {
   static const Color danger = Color(0xFFF87171);
   static const Color amber = Color(0xFFFBBF24);
   static const Color emerald = Color(0xFF34D399);
+  /// Deep emerald used as a solid fill behind white icons: white on #34D399
+  /// only reaches 1.92:1, on #0F9F76 it reaches 4.98:1.
+  static const Color emeraldDeep = Color(0xFF0F9F76);
+
+  // Floating controls (fullscreen viewer). The scrim is opaque enough that
+  // muted text stays ≥ 4.5:1 over the worst case (a pure white frame):
+  // #111827 at 90% over white measures 5.30:1.
+  static const Color screenScrim = Color(0xE6111827);
+  /// Slightly denser scrim used while a control is being dragged.
+  static const Color screenScrimActive = Color(0xF2111827);
+  /// Hairline that separates a floating chip from the video underneath.
+  static const Color screenHairline = Color(0x24FFFFFF);
 
   // Semantic shades used on light cards
   static const Color recordDeep = Color(0xFFE11D48);
@@ -63,4 +75,9 @@ class VRTokens {
   static const double fontSection = 14;
   static const double fontBody = 14;
   static const double fontCaption = 11;
+
+  // Motion
+  static const Duration motionFast = Duration(milliseconds: 140);
+  static const Duration motionBase = Duration(milliseconds: 200);
+  static const Duration motionSlow = Duration(milliseconds: 320);
 }
