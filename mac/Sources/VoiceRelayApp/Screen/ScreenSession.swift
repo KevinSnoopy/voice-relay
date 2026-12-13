@@ -34,9 +34,9 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
     private var stream: SCStream?
     private var output: ScreenCaptureOutput?
     private var currentWindow: SCWindow?
-    /// Captured content geometry in points, as reported by the content filter.
-    /// Used to map a tap on the phone back to a screen position.
-    private var captureContentRect: CGRect?
+    /// Captured content size in points, used to map a tap on the phone back to
+    /// a screen position.
+    private var captureContentSize: CGSize?
     private var follow = true
     private var width = 1600
     private var height = 1000
@@ -216,7 +216,7 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         stream = nil
         output = nil
         currentWindow = nil
-        captureContentRect = nil
+        captureContentSize = nil
         liveSince = nil
         userPaused = false
         privacyPaused = false
@@ -292,12 +292,13 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         self.output = output
         self.stream = stream
         self.currentWindow = window
-        self.captureContentRect = filter.contentRect
+        let contentSize = Self.capturedContentSize(of: filter, window: window)
+        self.captureContentSize = contentSize
         log?("screen_capture_started", [
             "window": Int(window.windowID),
-            "content_rect": NSStringFromRect(filter.contentRect),
+            "content_size": "\(Int(contentSize.width))x\(Int(contentSize.height))",
             "window_frame": NSStringFromRect(window.frame),
-            "point_pixel_scale": Double(filter.pointPixelScale),
+            "image_size": "\(width)x\(height)",
         ])
         liveSince = Date()
         onActiveChange?(true)
@@ -375,18 +376,30 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
         }
     }
 
+    /// Captured content size in points.
+    ///
+    /// `SCContentFilter.contentRect` carries no availability annotation in the
+    /// SDK, but macOS 13.x does not implement the selector at all — calling it
+    /// throws `doesNotRecognizeSelector` and aborts the app the moment the
+    /// screen session starts capturing. Ask the runtime instead, and fall back
+    /// to the window's own frame when the capability is missing.
+    private static func capturedContentSize(of filter: SCContentFilter, window: SCWindow) -> CGSize {
+        if filter.responds(to: NSSelectorFromString("contentRect")),
+           let value = filter.value(forKey: "contentRect") as? NSValue {
+            let size = value.rectValue.size
+            if size.width > 0, size.height > 0 { return size }
+        }
+        return window.frame.size
+    }
+
     /// Absolute pointing: a tap on the mirrored window aims the Mac cursor at
     /// that spot instead of nudging it by a delta.
     ///
-    /// The phone sends a position normalized to the video; the content filter
-    /// tells us how the captured content sits inside that frame, so the point
-    /// is resolved against the shared window's own frame.
+    /// The phone sends a position normalized to the video; the captured content
+    /// size tells us how the content sits inside that frame, so the point is
+    /// resolved against the shared window's own frame.
     private func moveMouseTo(normalizedX: Double, normalizedY: Double) {
-        guard let content = captureContentRect, let window = currentWindow else { return }
-        // 过滤器偶尔给出空矩形，这时退回窗口自身的尺寸。
-        let contentSize = (content.size.width > 0 && content.size.height > 0)
-            ? content.size
-            : window.frame.size
+        guard let contentSize = captureContentSize, let window = currentWindow else { return }
         let local = ScreenSharePolicy.contentPoint(
             normalizedX: normalizedX,
             normalizedY: normalizedY,
@@ -396,9 +409,8 @@ final class ScreenSession: NSObject, RTCPeerConnectionDelegate, SCStreamDelegate
             imageHeight: Double(height)
         )
         // The window filter captures desktop-independently, so the content
-        // rect is expressed in the window's own coordinates; the window frame
-        // origin is therefore the anchor. When the system reports the rect in
-        // screen coordinates the two coincide and the result is the same.
+        // coordinates are relative to the window; the window frame origin is
+        // therefore the anchor.
         let anchor = window.frame.origin
         var point = CGPoint(x: anchor.x + CGFloat(local.x), y: anchor.y + CGFloat(local.y))
         let bounds = displayUnion()
