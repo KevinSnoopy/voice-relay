@@ -41,3 +41,12 @@ tools/icons/out/
 dist/
 *.dmg
 *.apk
+
+# Agent / IDE tool workspaces
+.workbuddy/
+.codeartsdoer/
+.security/
+.trae/
+
+# Local design prototypes and rendered artifacts (84MB, rebuildable)
+outputs/
