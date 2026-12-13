@@ -1394,8 +1394,8 @@ struct ScreenSettingsView: View {
                 Text("检测到 Secure Input（密码框、终端安全输入）时暂停视频轨道；手机保留最后一帧，解除后自动恢复。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                Toggle("允许手机控制鼠标（触控板）", isOn: binding(\.screenControlEnabled))
-                Text("默认关闭。开启后，已配对的手机可以在共享画面里移动光标、点击、拖动和滚动；随时关掉立即失效。")
+                Toggle("允许手机控制鼠标", isOn: binding(\.screenControlEnabled))
+                Text("默认关闭。开启后，已配对的手机可以在共享画面里直接点按操作电脑，也可以用触控板移动光标、拖动和滚动；随时关掉立即失效。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 TextField("屏蔽的应用（Bundle ID 前缀，逗号分隔）", text: $screenBlacklistInput,

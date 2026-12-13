@@ -355,7 +355,7 @@ class _ScreenFullscreenPageState extends State<ScreenFullscreenPage> {
       return;
     }
     if (!(_session.state?.control ?? false)) {
-      _showFeedback('Mac 未开启「允许手机控制鼠标」，先到 Mac 端设置里打开', error: true);
+      _showFeedback('Mac 未开启鼠标控制：Mac 端 设置 › 屏幕共享 › 允许手机控制鼠标', error: true);
       return;
     }
     setState(() => _touchMode = !_touchMode);
